@@ -3,36 +3,13 @@ node_modules/
 .venv/
 vendor/
 
-# Build output
-bin/
-dist/
-*.exe
-*.dll
-*.so
-*.dylib
-# Go binaries (named after parent directory)
-services/presence/godzilla
-
-# Test & coverage
-*.test
-*.out
-coverage/
-.coverage
-htmlcov/
+# Test caches
 .pytest_cache/
+.ruff_cache/
 __pycache__/
-*.pyc
-
-# IDE
-.vscode/
-.idea/
-*.swp
-*.swo
-*~
 
 # OS
 .DS_Store
-Thumbs.db
 
 # Environment & secrets
 .env
@@ -41,14 +18,10 @@ Thumbs.db
 *.key
 
 # Session/cookies (project-specific)
-session.cookie
+session.json
 *.cookie
-cookies.txt
 
-# Logs
-*.log
-
-# Terraform
+# OpenTofu
 .terraform/
 *.tfstate
 *.tfstate.*

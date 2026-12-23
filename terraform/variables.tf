@@ -21,8 +21,7 @@ variable "cluster_name" {
   default     = "godzilla"
 }
 
-variable "domain" {
-  description = "Domain name for the application"
-  type        = string
-  default     = "godzilla.adri.ovh"
+variable "authorized_networks" {
+  description = "CIDR ranges allowed to reach the Kubernetes API"
+  type        = list(string)
 }

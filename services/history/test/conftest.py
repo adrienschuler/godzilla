@@ -1,28 +1,22 @@
 import pytest
-from mongomock_motor import AsyncMongoMockClient
 from fastapi.testclient import TestClient
-
+from mongomock_motor import AsyncMongoMockClient
+from src import service
 from src.main import app
-from src import database
 
 
 @pytest.fixture(autouse=True)
-def mock_db():
-    client = AsyncMongoMockClient()
-    database.db = client["test_history"]
-
-    # Also patch the db reference in the service module since it imported it at load time
-    from src import service
-    service.db = database.db
-
-    yield database.db
-
-    client.close()
+def db(monkeypatch):
+    db = AsyncMongoMockClient(tz_aware=True)["test_history"]
+    monkeypatch.setattr(service, "db", db)
+    return db
 
 
-@pytest.fixture()
-def client():
-    return TestClient(app)
+@pytest.fixture
+def alice():
+    return TestClient(app, headers={"X-Authenticated-User": "alice"})
 
 
-AUTH_HEADER = {"X-Authenticated-User": "alice"}
+@pytest.fixture
+def bob():
+    return TestClient(app, headers={"X-Authenticated-User": "bob"})

@@ -7,46 +7,35 @@ Godzilla is a deliberately over-engineered microservice playground on Kubernetes
 ## Architecture
 
 ```
-Client → Nginx/OpenResty (gateway, :80) → Ruby/Sinatra (accounts, :8081)
-                                        → Node.js/Fastify (chat, :3000) → Go/gRPC (presence, :50051)
+Client → OpenResty (gateway, :80) → Ruby/Sinatra (accounts, :8081)
+                                  → Node.js/Fastify (chat, :3000) → Go/gRPC (presence, :50051)
+                                  → Python/FastAPI (history, :8000)
 Backing stores: Redis (:6379), MongoDB (:27017)
 ```
 
-Gateway authenticates via Lua session lookup in Redis. All services run in a single k8s namespace (`godzilla`).
+The gateway resolves the session cookie in Redis and sets `X-Authenticated-User`. The services trust that header, so nothing else may reach them: keep `k8s/base/networkpolicies.yaml` in step with every new caller.
 
-## Services
+## Layout
 
-| Service | Language | Path | Purpose |
-|---------|----------|------|---------|
-| gateway | Lua/OpenResty | `services/gateway/` | Reverse proxy, auth, rate limiting |
-| accounts | Ruby/Sinatra | `services/accounts/` | User CRUD, session management |
-| chat | Node.js/Fastify | `services/chat/` | Socket.io real-time chat |
-| presence | Go/gRPC | `services/presence/` | Online/typing status tracking |
+- `services/<name>/`: self-contained, with its Dockerfile, README and tests
+- `proto/presence.proto`: gRPC contract; `just proto` regenerates `services/presence/gen/`
+- `docker-bake.hcl`: builds every image
+- `k8s/base` runs on minikube, `k8s/gke` adds what only GKE has; `base/hardening.yaml` patches every base Deployment
+- `terraform/`: the GKE cluster, run with `tofu`
+- `tests/`: end-to-end tests of a deployed stack
 
-## Key Files
-
-- `justfile` — Top-level orchestration (build, deploy, test, clean)
-- `proto/presence.proto` — gRPC contract for presence service
-- `k8s/*.yaml` — Kubernetes manifests (one per service + redis/mongodb)
-- `tests/test_auth_flow.py` — Integration tests (pytest, managed via uv)
-
-## Build & Test
+## Commands
 
 ```bash
-just deploy            # Build all images + deploy to minikube
-just test              # Run unit + integration tests
-just unit-test         # Unit tests only (per-service)
-just integration-test  # pytest integration tests
-just port-forward      # Forward localhost:8080 → gateway
-just status            # Show k8s pods/services
-just clean             # Delete namespace
+nix develop      # the toolchain
+just ci          # hooks, manifests and unit tests
+just deploy      # build and deploy to minikube, or one service: just deploy chat
+just test-e2e    # against minikube, or BASE_URL
 ```
-
-Each service has its own `justfile` with `build`, `deploy`, and `test` targets, invoked via `just <service> <target>`.
 
 ## Conventions
 
-- Each service is self-contained with its own Dockerfile, justfile, README, and tests
-- Proto definitions live in `proto/`, generated Go code in `services/presence/gen/`
-- Integration tests use `uv` for Python dependency management
-- No `.env` files in repo — secrets are k8s-managed
+- Conventional Commits, checked by a hook
+- Recipes name their kubectl context: never rely on the current one
+- Images are digest-pinned; Renovate updates them
+- No secrets in the repo

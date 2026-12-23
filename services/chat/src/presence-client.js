@@ -1,59 +1,29 @@
-import * as grpc from '@grpc/grpc-js';
-import * as protoLoader from '@grpc/proto-loader';
-import { resolve, dirname } from 'path';
-import { fileURLToPath } from 'url';
+import { fileURLToPath } from 'node:url';
+import { credentials, loadPackageDefinition } from '@grpc/grpc-js';
+import { loadSync } from '@grpc/proto-loader';
 
-const __dirname = dirname(fileURLToPath(import.meta.url));
-// In Docker: /app/proto/presence.proto. Locally: ../../proto from chat root.
-const PROTO_PATH = resolve(
-  __dirname,
-  process.env.PROTO_DIR || '../../../proto',
-  'presence.proto',
-);
+const PROTO = fileURLToPath(new URL('../../../proto/presence.proto', import.meta.url));
+const TIMEOUT_MS = 2000;
 
-const packageDef = protoLoader.loadSync(PROTO_PATH, {
-  keepCase: false,
-  longs: String,
-  enums: String,
-  defaults: true,
-  oneofs: true,
-});
-const proto = grpc.loadPackageDefinition(packageDef).presence;
+const { PresenceService } = loadPackageDefinition(loadSync(PROTO, { arrays: true })).presence;
 
-export class PresenceClient {
-  constructor({ host = process.env.PRESENCE_HOST || 'localhost:50051' } = {}) {
-    this.client = new proto.PresenceService(
-      host,
-      grpc.credentials.createInsecure(),
-    );
-  }
+export function createPresenceClient(host) {
+  const client = new PresenceService(host, credentials.createInsecure());
 
-  userConnected(username) {
-    return this._call('userConnected', { username });
-  }
-
-  userDisconnected(username) {
-    return this._call('userDisconnected', { username });
-  }
-
-  setTyping(username, isTyping) {
-    return this._call('setTyping', { username, isTyping });
-  }
-
-  getOnlineUsers() {
-    return this._call('getOnlineUsers', {});
-  }
-
-  getTypingUsers() {
-    return this._call('getTypingUsers', {});
-  }
-
-  _call(method, req) {
-    return new Promise((resolve, reject) => {
-      this.client[method](req, (err, res) => {
+  /** Resolves to the usernames in the response, if it has any. */
+  const call = (method, request = {}) =>
+    new Promise((resolve, reject) => {
+      client[method](request, { deadline: Date.now() + TIMEOUT_MS }, (err, response) => {
         if (err) reject(err);
-        else resolve(res);
+        else resolve(response.usernames);
       });
     });
-  }
+
+  return {
+    userConnected: (username) => call('userConnected', { username }),
+    userDisconnected: (username) => call('userDisconnected', { username }),
+    setTyping: (username, isTyping) => call('setTyping', { username, isTyping }),
+    getOnlineUsers: () => call('getOnlineUsers'),
+    getTypingUsers: () => call('getTypingUsers'),
+  };
 }

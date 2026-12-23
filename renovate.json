@@ -1,0 +1,28 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": ["config:recommended", "docker:pinDigests"],
+  "osvVulnerabilityAlerts": true,
+  "minimumReleaseAge": "3 days",
+  "internalChecksFilter": "strict",
+  "nix": {
+    "enabled": true,
+    "lockFileMaintenance": {
+      "enabled": true
+    }
+  },
+  "kubernetes": {
+    "managerFilePatterns": ["/^k8s/.+\\.yaml$/"]
+  },
+  "packageRules": [
+    {
+      "description": "Flake inputs are git-refs digests with no release timestamp: aged, they would never update.",
+      "matchManagers": ["nix"],
+      "minimumReleaseAge": null
+    },
+    {
+      "description": "Built from this repo, published nowhere.",
+      "matchPackageNames": ["godzilla/**"],
+      "enabled": false
+    }
+  ]
+}

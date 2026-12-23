@@ -1,0 +1,3 @@
+[files]
+# Seeded messages are in French.
+extend-exclude = ["scripts/seed.py", "services/presence/gen/", "*.lock"]

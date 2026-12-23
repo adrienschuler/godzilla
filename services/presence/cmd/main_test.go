@@ -3,7 +3,9 @@ package main
 import (
 	"context"
 	"net"
+	"slices"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	pb "github.com/adrienschuler/godzilla/gen/presence"
@@ -11,129 +13,98 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 )
 
-func startTestServer(t *testing.T) pb.PresenceServiceClient {
-	t.Helper()
+func TestServe(t *testing.T) {
+	ctx, cancel := context.WithCancel(t.Context())
 	lis, err := net.Listen("tcp", "localhost:0")
 	if err != nil {
 		t.Fatal(err)
 	}
-	srv := grpc.NewServer()
-	pb.RegisterPresenceServiceServer(srv, &server{store: newStore()})
-	go srv.Serve(lis)
-	t.Cleanup(srv.GracefulStop)
+	served := make(chan error, 1)
+	go func() { served <- serve(ctx, lis) }()
 
 	conn, err := grpc.NewClient(lis.Addr().String(), grpc.WithTransportCredentials(insecure.NewCredentials()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { conn.Close() })
-	return pb.NewPresenceServiceClient(conn)
-}
+	t.Cleanup(func() { _ = conn.Close() })
+	client := pb.NewPresenceServiceClient(conn)
 
-func TestConnectDisconnect(t *testing.T) {
-	client := startTestServer(t)
-	ctx := context.Background()
-
-	// Connect alice
-	resp, err := client.UserConnected(ctx, &pb.UserRequest{Username: "alice"})
+	online, err := client.UserConnected(t.Context(), &pb.UserRequest{Username: "alice"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Usernames) != 1 || resp.Usernames[0] != "alice" {
-		t.Fatalf("expected [alice], got %v", resp.Usernames)
-	}
+	assertUsers(t, online.Usernames, "alice")
 
-	// Connect bob
-	resp, err = client.UserConnected(ctx, &pb.UserRequest{Username: "bob"})
+	if _, err = client.SetTyping(t.Context(), &pb.SetTypingRequest{Username: "alice", IsTyping: true}); err != nil {
+		t.Fatal(err)
+	}
+	typing, err := client.GetTypingUsers(t.Context(), &pb.Empty{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(resp.Usernames) != 2 {
-		t.Fatalf("expected 2 online users, got %d", len(resp.Usernames))
-	}
+	assertUsers(t, typing.Usernames, "alice")
 
-	// Disconnect alice
-	_, err = client.UserDisconnected(ctx, &pb.UserRequest{Username: "alice"})
+	if _, err = client.UserDisconnected(t.Context(), &pb.UserRequest{Username: "alice"}); err != nil {
+		t.Fatal(err)
+	}
+	online, err = client.GetOnlineUsers(t.Context(), &pb.Empty{})
 	if err != nil {
 		t.Fatal(err)
 	}
+	assertUsers(t, online.Usernames)
 
-	// Verify only bob remains
-	online, err := client.GetOnlineUsers(ctx, &pb.Empty{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(online.Usernames) != 1 || online.Usernames[0] != "bob" {
-		t.Fatalf("expected [bob], got %v", online.Usernames)
+	cancel()
+	if err := <-served; err != nil {
+		t.Fatalf("shutdown: %v", err)
 	}
 }
 
-func TestMultipleConnections(t *testing.T) {
-	client := startTestServer(t)
-	ctx := context.Background()
+func TestOnlineUntilLastConnectionCloses(t *testing.T) {
+	s := newStore()
+	s.connect("alice")
+	assertUsers(t, s.connect("bob"), "alice", "bob")
+	s.connect("alice")
 
-	// Connect alice twice (multiple tabs)
-	client.UserConnected(ctx, &pb.UserRequest{Username: "alice"})
-	client.UserConnected(ctx, &pb.UserRequest{Username: "alice"})
-
-	// Disconnect once — should still be online
-	client.UserDisconnected(ctx, &pb.UserRequest{Username: "alice"})
-	online, _ := client.GetOnlineUsers(ctx, &pb.Empty{})
-	if len(online.Usernames) != 1 {
-		t.Fatalf("expected alice still online, got %v", online.Usernames)
-	}
-
-	// Disconnect again — now offline
-	client.UserDisconnected(ctx, &pb.UserRequest{Username: "alice"})
-	online, _ = client.GetOnlineUsers(ctx, &pb.Empty{})
-	if len(online.Usernames) != 0 {
-		t.Fatalf("expected no online users, got %v", online.Usernames)
-	}
+	s.disconnect("alice")
+	assertUsers(t, s.onlineUsers(), "alice", "bob")
+	s.disconnect("alice")
+	assertUsers(t, s.onlineUsers(), "bob")
+	s.disconnect("alice")
+	assertUsers(t, s.onlineUsers(), "bob")
 }
 
 func TestTyping(t *testing.T) {
-	client := startTestServer(t)
-	ctx := context.Background()
-
-	client.UserConnected(ctx, &pb.UserRequest{Username: "alice"})
-
-	// Set typing
-	_, err := client.SetTyping(ctx, &pb.SetTypingRequest{Username: "alice", IsTyping: true})
-	if err != nil {
-		t.Fatal(err)
-	}
-
-	typing, _ := client.GetTypingUsers(ctx, &pb.Empty{})
-	if len(typing.Usernames) != 1 || typing.Usernames[0] != "alice" {
-		t.Fatalf("expected [alice] typing, got %v", typing.Usernames)
-	}
-
-	// Stop typing
-	client.SetTyping(ctx, &pb.SetTypingRequest{Username: "alice", IsTyping: false})
-	typing, _ = client.GetTypingUsers(ctx, &pb.Empty{})
-	if len(typing.Usernames) != 0 {
-		t.Fatalf("expected no typing users, got %v", typing.Usernames)
-	}
-}
-
-func TestTypingExpiry(t *testing.T) {
 	s := newStore()
 	s.connect("alice")
+
 	s.setTyping("alice", true)
+	assertUsers(t, s.typingUsers(), "alice")
+	s.setTyping("alice", false)
+	assertUsers(t, s.typingUsers())
 
-	if len(s.typingUsers()) != 1 {
-		t.Fatal("expected alice typing")
-	}
+	s.setTyping("alice", true)
+	s.disconnect("alice")
+	assertUsers(t, s.typingUsers())
+	s.setTyping("alice", true)
+	assertUsers(t, s.typingUsers())
+}
 
-	// Manually backdate the typing timestamp
-	s.mu.Lock()
-	s.typing["alice"] = time.Now().Add(-9 * time.Second)
-	s.mu.Unlock()
+func TestTypingExpires(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newStore()
+		s.connect("alice")
+		s.setTyping("alice", true)
 
-	// Wait for cleanup tick
-	time.Sleep(1500 * time.Millisecond)
+		time.Sleep(typingTTL)
+		assertUsers(t, s.typingUsers(), "alice")
+		time.Sleep(time.Second)
+		assertUsers(t, s.typingUsers())
+	})
+}
 
-	if len(s.typingUsers()) != 0 {
-		t.Fatal("expected typing to have expired")
+func assertUsers(t *testing.T, got []string, want ...string) {
+	t.Helper()
+	if !slices.Equal(got, want) {
+		t.Fatalf("got users %v, want %v", got, want)
 	}
 }

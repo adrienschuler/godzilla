@@ -1,0 +1,43 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: presence
+spec:
+  selector:
+    matchLabels:
+      app: presence
+  template:
+    metadata:
+      labels:
+        app: presence
+    spec:
+      containers:
+        - name: presence
+          image: godzilla/presence:dev
+          ports:
+            - containerPort: 50051
+          livenessProbe:
+            grpc:
+              port: 50051
+            periodSeconds: 10
+          readinessProbe:
+            grpc:
+              port: 50051
+            periodSeconds: 5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 32Mi
+            limits:
+              cpu: 200m
+              memory: 64Mi
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: presence-svc
+spec:
+  selector:
+    app: presence
+  ports:
+    - port: 50051

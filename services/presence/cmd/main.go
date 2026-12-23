@@ -1,6 +1,9 @@
 package main
 
 import (
+	"cmp"
+	"context"
+	"fmt"
 	"log/slog"
 	"net"
 	"os"
@@ -16,42 +19,30 @@ import (
 func main() {
 	slog.SetDefault(slog.New(slog.NewJSONHandler(os.Stdout, nil)))
 
-	port := env("PORT", "50051")
-	lis, err := net.Listen("tcp", ":"+port)
+	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
+	defer stop()
+
+	lis, err := net.Listen("tcp", ":"+cmp.Or(os.Getenv("PORT"), "50051"))
+	if err == nil {
+		err = serve(ctx, lis)
+	}
 	if err != nil {
-		slog.Error("failed to listen", "error", err)
+		slog.Error("server failed", "error", err)
 		os.Exit(1)
 	}
-
-	store := newStore()
-	srv := grpc.NewServer()
-	pb.RegisterPresenceServiceServer(srv, &server{store: store})
-
-	healthSrv := health.NewServer()
-	healthpb.RegisterHealthServer(srv, healthSrv)
-	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
-
-	go func() {
-		slog.Info("listening", "addr", ":"+port)
-		if err := srv.Serve(lis); err != nil {
-			slog.Error("server failed", "error", err)
-			os.Exit(1)
-		}
-	}()
-
-	quit := make(chan os.Signal, 1)
-	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
-	sig := <-quit
-	slog.Info("shutting down", "signal", sig.String())
-
-	store.stopCleanup()
-	srv.GracefulStop()
-	slog.Info("server stopped")
 }
 
-func env(key, fallback string) string {
-	if v := os.Getenv(key); v != "" {
-		return v
+// serve runs the gRPC server until ctx is done, then drains it.
+func serve(ctx context.Context, lis net.Listener) error {
+	srv := grpc.NewServer()
+	pb.RegisterPresenceServiceServer(srv, &server{store: newStore()})
+	healthpb.RegisterHealthServer(srv, health.NewServer())
+
+	defer context.AfterFunc(ctx, srv.GracefulStop)()
+
+	slog.Info("listening", "addr", lis.Addr().String())
+	if err := srv.Serve(lis); err != nil {
+		return fmt.Errorf("serve: %w", err)
 	}
-	return fallback
+	return nil
 }

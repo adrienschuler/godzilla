@@ -1,0 +1,124 @@
+default_install_hook_types: [pre-commit, commit-msg]
+default_stages: [pre-commit, manual]
+repos:
+  - repo: builtin
+    hooks:
+      - id: check-added-large-files
+      - id: check-executables-have-shebangs
+      - id: check-json
+      - id: check-merge-conflict
+      - id: check-yaml
+        args: [--allow-multiple-documents]
+      - id: detect-private-key
+      - id: end-of-file-fixer
+      - id: mixed-line-ending
+      - id: trailing-whitespace
+  - repo: local
+    hooks:
+      - id: gitleaks
+        name: gitleaks
+        entry: gitleaks git --pre-commit --staged --redact --no-banner
+        language: system
+        pass_filenames: false
+      - id: gitleaks-history
+        name: gitleaks (history)
+        entry: gitleaks git --redact --no-banner
+        language: system
+        pass_filenames: false
+        stages: [manual]
+      - id: typos
+        name: typos
+        entry: typos --force-exclude
+        language: system
+        types: [text]
+      - id: yamllint
+        name: yamllint
+        entry: yamllint --strict
+        language: system
+        types: [yaml]
+      - id: just-fmt
+        name: just fmt
+        entry: scripts/hooks/just-fmt.sh
+        language: system
+        files: (^justfile|\.just)$
+      - id: shellcheck
+        name: shellcheck
+        entry: shellcheck
+        language: system
+        types: [shell]
+      - id: shfmt
+        name: shfmt
+        entry: shfmt --diff
+        language: system
+        types: [shell]
+      - id: nixfmt
+        name: nixfmt
+        entry: nixfmt --check
+        language: system
+        types: [nix]
+      - id: hadolint
+        name: hadolint
+        entry: hadolint
+        language: system
+        files: Dockerfile$
+      - id: tofu-fmt
+        name: tofu fmt
+        entry: tofu fmt -check -diff
+        language: system
+        files: \.tf$
+      - id: tflint
+        name: tflint
+        entry: tflint --chdir=terraform
+        language: system
+        files: ^terraform/
+        pass_filenames: false
+      - id: ruff
+        name: ruff
+        entry: ruff check
+        language: system
+        types: [python]
+      - id: ruff-format
+        name: ruff format
+        entry: ruff format --check --diff
+        language: system
+        types: [python]
+      - id: rubocop
+        name: rubocop
+        entry: env -C services/accounts bundle exec rubocop
+        language: system
+        files: ^services/accounts/
+        pass_filenames: false
+      - id: oxlint
+        name: oxlint
+        entry: npm --prefix services/chat run lint
+        language: system
+        files: ^services/chat/
+        pass_filenames: false
+      - id: oxfmt
+        name: oxfmt
+        entry: npm --prefix services/chat run format:check
+        language: system
+        files: ^services/chat/
+        pass_filenames: false
+      - id: golangci-lint
+        name: golangci-lint
+        entry: env -C services/presence golangci-lint run
+        language: system
+        files: ^services/presence/
+        pass_filenames: false
+      - id: stylua
+        name: stylua
+        entry: stylua --check
+        language: system
+        types: [lua]
+      - id: luacheck
+        name: luacheck
+        entry: env -C services/gateway luacheck --quiet .
+        language: system
+        files: ^services/gateway/
+        pass_filenames: false
+      - id: conventional-commit
+        name: conventional commit
+        entry: scripts/hooks/conventional-commit.sh
+        language: system
+        stages: [commit-msg]

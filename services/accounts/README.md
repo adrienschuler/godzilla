@@ -1,61 +1,20 @@
-# Accounts Service
+# Accounts
 
-Sinatra-based HTTP API for user registration, authentication, and session management.
+Registration, login and logout: users in MongoDB, sessions in Redis for 24 h.
 
-## Stack
+| Method | Path | Description |
+|--------|------|-------------|
+| POST | `/user/register` | Create a user |
+| POST | `/user/login` | Set the `auth_token` session cookie |
+| POST | `/user/logout` | Revoke the session, and publish its token on `session:revoked` |
+| GET | `/healthz` | Pings Redis and MongoDB |
 
-- **Sinatra** — HTTP routing
-- **MongoDB** — user storage (unique username index)
-- **Redis** — session storage (24h TTL)
-- **BCrypt** — password hashing (cost 12)
-- **Puma** — production web server
+| Variable | Default |
+|----------|---------|
+| `MONGO_URI` | `mongodb://localhost:27017/godzilla` |
+| `REDIS_URL` | `redis://localhost:6379` |
 
-## Routes
-
-| Method | Path             | Description                              |
-|--------|------------------|------------------------------------------|
-| GET    | `/healthz`       | Health check (pings Redis + MongoDB)     |
-| POST   | `/user/register` | Register a new user                      |
-| POST   | `/user/login`    | Login, sets `auth_token` session cookie  |
-| POST   | `/user/logout`   | Logout, clears session                   |
-
-## Environment Variables
-
-| Variable                      | Default                     |
-|-------------------------------|-----------------------------|
-| `PORT`                        | `8081`                      |
-| `MONGO_URI`                   | `mongodb://localhost:27017` |
-| `MONGO_DB`                    | `godzilla`                      |
-| `REDIS_SERVICE_SERVICE_HOST`  | `127.0.0.1`                |
-| `REDIS_SERVICE_SERVICE_PORT`  | `6379`                      |
-
-## Prerequisites
-
-The accounts service requires a modern Ruby (4.0+). macOS ships with an older system Ruby that cannot compile native extensions like `bcrypt`.
-
-Install Ruby via Homebrew:
-
-```sh
-brew install ruby
-```
-
-Then add it to your PATH (or add to `~/.zshrc` for persistence):
-
-```sh
-export PATH="/opt/homebrew/opt/ruby/bin:$PATH"
-```
-
-## Run locally
-
-```sh
-bundle config set --local path 'vendor/bundle'
-bundle install
+```bash
 bundle exec puma -p 8081
-```
-
-## Build & deploy (Minikube)
-
-```sh
-just accounts build
-just accounts deploy
+bundle exec ruby test/app_test.rb
 ```

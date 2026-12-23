@@ -1,0 +1,4 @@
+{
+  "singleQuote": true,
+  "ignorePatterns": ["package-lock.json"]
+}

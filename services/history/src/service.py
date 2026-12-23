@@ -1,105 +1,72 @@
+from datetime import UTC, datetime
+
 from bson import ObjectId
-from datetime import datetime, timezone
+from fastapi import HTTPException
+from pymongo.errors import DuplicateKeyError
 
 from .database import db
-from .models import (
-    AddMessagesResponse,
-    DiscussionResponse,
-    LastMessage,
-    MessageResponse,
-    MessagesResponse,
-)
+from .models import Discussion, Message, MessagePage, PostedMessages
 
 
-def _sid(obj_id: ObjectId) -> str:
-    return str(obj_id)
+def not_found() -> HTTPException:
+    """Answer the same for a missing discussion and for someone else's."""
+    return HTTPException(404, "Discussion not found")
 
 
-async def list_discussions(user: str) -> list[DiscussionResponse]:
-    results = []
-    async for doc in db.discussions.find({"users": user}).sort("updated_at", -1):
-        last_message = None
-        if doc.get("last_message"):
-            lm = doc["last_message"]
-            last_message = LastMessage(
-                message_id=_sid(lm["message_id"]),
-                user_id=lm["user_id"],
-                text=lm["text"],
-                created_at=lm["created_at"],
-            )
-        results.append(
-            DiscussionResponse(
-                id=_sid(doc["_id"]),
-                users=doc["users"],
-                created_at=doc["created_at"],
-                updated_at=doc["updated_at"],
-                last_message=last_message,
-            )
-        )
-    return results
+async def list_discussions(user: str) -> list[Discussion]:
+    cursor = db.discussions.find({"users": user}).sort("updated_at", -1)
+    return [Discussion.model_validate(doc) async for doc in cursor]
 
 
-async def list_messages(
-    discussion_id: str, cursor: str | None, limit: int
-) -> MessagesResponse:
-    query = {"discussion_id": ObjectId(discussion_id)}
+async def list_messages(discussion_id: str, user: str, cursor: str | None, limit: int) -> MessagePage:
+    discussion = ObjectId(discussion_id)
+    if not await db.discussions.find_one({"_id": discussion, "users": user}):
+        raise not_found()
+
+    query: dict[str, object] = {"discussion_id": discussion}
     if cursor:
         query["_id"] = {"$lt": ObjectId(cursor)}
+    found = db.messages.find(query).sort("_id", -1).limit(limit)
+    messages = [Message.model_validate(doc) async for doc in found]
+    return MessagePage(messages=messages, next_cursor=messages[-1].id if len(messages) == limit else None)
 
-    messages = []
-    async for doc in db.messages.find(query).sort("_id", -1).limit(limit):
-        messages.append(
-            MessageResponse(
-                id=_sid(doc["_id"]),
-                text=doc["text"],
-                user_id=doc["user_id"],
-                created_at=doc["created_at"],
-                discussion_id=_sid(doc["discussion_id"]),
-            )
+
+async def update_discussion(
+    discussion: ObjectId, user: str, now: datetime, *, users: list[str], fields: dict[str, object]
+) -> None:
+    """Update a discussion the user belongs to, or start it."""
+    try:
+        # Someone else's discussion does not match, so the upsert collides with its _id.
+        # $elemMatch, unlike an equality, is not copied into the upserted document.
+        await db.discussions.update_one(
+            {"_id": discussion, "users": {"$elemMatch": {"$eq": user}}},
+            {
+                "$set": {"updated_at": now, **fields},
+                "$addToSet": {"users": {"$each": users}},
+                "$setOnInsert": {"created_at": now},
+            },
+            upsert=True,
         )
+    except DuplicateKeyError:
+        raise not_found() from None
 
-    next_cursor = messages[-1].id if len(messages) == limit else None
-    return MessagesResponse(messages=messages, next_cursor=next_cursor)
+
+async def add_user(discussion_id: str, user: str, invited: str) -> None:
+    await update_discussion(
+        ObjectId(discussion_id), user, datetime.now(UTC), users=[user, invited], fields={}
+    )
 
 
-async def create_messages(
-    discussion_id: str, user: str, texts: list[str]
-) -> AddMessagesResponse:
-    now = datetime.now(timezone.utc)
+async def create_messages(discussion_id: str, user: str, texts: list[str]) -> PostedMessages:
+    discussion = ObjectId(discussion_id)
+    now = datetime.now(UTC)
     docs = [
-        {
-            "discussion_id": ObjectId(discussion_id),
-            "user_id": user,
-            "text": text,
-            "created_at": now,
-        }
+        {"_id": ObjectId(), "discussion_id": discussion, "user_id": user, "text": text, "created_at": now}
         for text in texts
     ]
+    last = docs[-1]
+    last_message = {"message_id": last["_id"], "user_id": user, "text": last["text"], "created_at": now}
 
-    result = await db.messages.insert_many(docs)
-
-    last_doc = docs[-1]
-    last_id = result.inserted_ids[-1]
-
-    await db.discussions.update_one(
-        {"_id": ObjectId(discussion_id)},
-        {
-            "$set": {
-                "last_message": {
-                    "message_id": last_id,
-                    "user_id": user,
-                    "text": last_doc["text"],
-                    "created_at": now,
-                },
-                "updated_at": now,
-            },
-            "$addToSet": {"users": user},
-            "$setOnInsert": {"created_at": now},
-        },
-        upsert=True,
-    )
-
-    return AddMessagesResponse(
-        inserted_count=len(texts),
-        last_message_id=_sid(last_id),
-    )
+    await update_discussion(discussion, user, now, users=[user], fields={"last_message": last_message})
+    await db.messages.insert_many(docs)
+    return PostedMessages(inserted_count=len(docs), last_message_id=last["_id"])

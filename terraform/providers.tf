@@ -1,10 +1,10 @@
 terraform {
-  required_version = ">= 1.0"
+  required_version = ">= 1.10"
 
   required_providers {
     google = {
       source  = "hashicorp/google"
-      version = "~> 5.0"
+      version = "~> 8.12"
     }
   }
 }
@@ -14,17 +14,9 @@ provider "google" {
   region  = var.region
 }
 
-resource "google_project_service" "container" {
-  service            = "container.googleapis.com"
-  disable_on_destroy = false
-}
+resource "google_project_service" "apis" {
+  for_each = toset(["artifactregistry", "compute", "container"])
 
-resource "google_project_service" "artifactregistry" {
-  service            = "artifactregistry.googleapis.com"
-  disable_on_destroy = false
-}
-
-resource "google_project_service" "compute" {
-  service            = "compute.googleapis.com"
+  service            = "${each.key}.googleapis.com"
   disable_on_destroy = false
 }

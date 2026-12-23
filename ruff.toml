@@ -1,0 +1,7 @@
+line-length = 110
+
+[lint]
+select = ["E", "W", "F", "I", "N", "B", "C4", "UP", "SIM", "S", "ANN", "PL", "RUF"]
+
+[lint.per-file-ignores]
+"**/test*/**" = ["S101", "ANN", "PLR2004"]

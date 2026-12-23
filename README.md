@@ -1,6 +1,6 @@
 # Godzilla - A Microservice Playground on Kubernetes
 
-A deliberately over-engineered session-based API gateway on Kubernetes, built with OpenResty (Lua), Ruby, Node.js, Go gRPC, Python, MongoDB and Redis. This project exists primarily as a learning exercise to explore microservice patterns, container orchestration, multi-language service integration, and cloud deployment with Terraform and GCP. Built with AI assistance.
+A deliberately over-engineered session-based API gateway on Kubernetes, built with OpenResty (Lua), Ruby, Node.js, Go gRPC, Python, MongoDB and Redis. This project exists primarily as a learning exercise to explore microservice patterns, container orchestration, multi-language service integration, and cloud deployment with OpenTofu and GCP. Built with AI assistance.
 
 ```ascii
 ⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⠀⣠⣤⡀⠀⠀⠀
@@ -36,7 +36,7 @@ graph TD
     Client([Client]) -->|HTTP / WebSocket| Gateway
 
     subgraph K8s Namespace: godzilla
-        Gateway["Nginx / OpenResty<br>:80 (NodePort 30009)"]
+        Gateway["Nginx / OpenResty<br>:80"]
 
         Gateway -->|/user/register<br>/user/login<br>/user/logout| UserAPI["User API (Ruby/Sinatra)<br>:8081"]
         Gateway -->|/socket.io/| Chat["Chat Service (Node.js/Fastify)<br>:3000"]
@@ -45,6 +45,8 @@ graph TD
 
         UserAPI --> MongoDB["MongoDB<br>:27017"]
         UserAPI --> Redis["Redis<br>:6379"]
+        Chat -->|discussion membership| History
+        Redis -.->|revoked sessions| Chat
         Chat -->|gRPC| Presence["Presence Service (Go/gRPC)<br>:50051"]
         Chat -->|presence/typing events| Client
         History --> MongoDB
@@ -59,13 +61,7 @@ graph TD
     style Redis fill:#6c757d,color:#fff
 ```
 
-**Nginx/OpenResty** reverse-proxies all traffic and authenticates protected endpoints by checking sessions directly in Redis via Lua.
-
-**Ruby/Sinatra** handles user CRUD and session management, storing users in MongoDB and sessions in Redis.
-
-**Node.js/Fastify** serves real-time WebSocket chat via Socket.io.
-
-**Python/FastAPI** provides chat message history storage and retrieval from MongoDB.
+Only the gateway is reachable: it resolves the session cookie and forwards the username as `X-Authenticated-User`, which the services behind it trust. NetworkPolicies enforce that on GKE; minikube needs a CNI that supports them (`minikube start --cni=calico`).
 
 ## Auth Flow
 
@@ -90,106 +86,52 @@ sequenceDiagram
     U-->>C: 200 Logged out
 ```
 
-## Prerequisites
-
-- [Minikube](https://minikube.sigs.k8s.io/docs/start/) + [kubectl](https://kubernetes.io/docs/tasks/tools/) + [Docker](https://docs.docker.com/get-docker/)
-- [HTTPie](https://httpie.io/) (optional, for manual testing)
-- [uv](https://docs.astral.sh/uv/) (for integration tests)
-
 ## Quick Start
 
+`nix develop` provides every tool but Docker.
+
 ```bash
-minikube start
-just deploy        # Build images + deploy all services to 'godzilla' namespace
-just port-forward  # Forward localhost:8080 → nginx gateway
+just setup         # dependencies of every service, git hooks
+minikube start --cni=calico
+just deploy        # or one service: just deploy chat
+just seed          # sample users adri and camillou, password 1234
+just port-forward  # localhost:8080 → gateway
 ```
+
+`just ci` runs every check and `just test-e2e` tests the deployed stack; `just` lists the rest.
 
 ## API
 
-All endpoints go through the Nginx gateway at `localhost:8080`.
+| Method | Endpoint | Session | Description |
+|--------|----------|---------|-------------|
+| POST | `/user/register` | | Create a user: JSON `username` (1–32 of `a-zA-Z0-9_-`) and `password` (8–72 bytes) |
+| POST | `/user/login` | | Set the session cookie, valid 24 h |
+| POST | `/user/logout` | ✓ | Revoke the session |
+| GET | `/discussion` | ✓ | The user's discussions, latest first |
+| GET, POST | `/discussion/{id}/messages` | ✓ | Read or add messages ([details](services/history/README.md)) |
+| PUT | `/discussion/{id}/users/{username}` | ✓ | Invite a user |
+| WS | `/socket.io/` | ✓ | Real-time chat ([events](services/chat/README.md)) |
 
-| Method | Endpoint | Auth | Description |
-|--------|----------|------|-------------|
-| POST | `/user/register` | No | Create a user (JSON `username` + `password`) |
-| POST | `/user/login` | No | Authenticate, receive session cookie (rate-limited: 10 req/s) |
-| POST | `/user/logout` | Session | Delete session, clear cookie |
-| WS | `/socket.io/` | Session | Real-time chat (Socket.io) |
-
-### Example
+Login and registration share a limit of 10 requests per second per IP.
 
 ```bash
-# Register + login
 http POST :8080/user/register username=alice password=secret123
-http --session=/tmp/alice.json POST :8080/user/login username=alice password=secret123
-
-# Logout
-http --session=/tmp/alice.json POST :8080/user/logout
+http --session=./session.json POST :8080/user/login username=alice password=secret123
+# Any new 24-hex-digit id starts a discussion.
+http --session=./session.json PUT :8080/discussion/699b1f0e8c4a2d0012ab34cd/users/bob
+cd services/chat && npm run chat-cli -- ../../session.json 699b1f0e8c4a2d0012ab34cd
 ```
 
-### WebSocket Events
-[See](https://github.com/adrienschuler/godzilla/tree/main/services/chat#socket-events)
-
-### CLI Client
 ![Chat TUI Screenshot](docs/chat-tui-screenshot.png)
-[See](https://github.com/adrienschuler/godzilla/tree/main/services/chat#cli-chat-client)
 
-## Project Structure
+## GKE
 
-```text
-services/
-  accounts/              # Ruby/Sinatra — user CRUD, session auth, bcrypt passwords
-  gateway/               # OpenResty — reverse proxy, auth_request, rate limiting
-  chat/                  # Node.js/Fastify — Socket.io real-time chat
-  presence/              # Go/gRPC — User presence tracking (online/typing)
-  history/               # Python/FastAPI — Chat message history (MongoDB)
-k8s/
-  redis.yaml             # Redis deployment + ClusterIP service
-  mongodb.yaml           # MongoDB deployment + ClusterIP service
-  accounts.yaml          # Accounts deployment + ClusterIP service
-  gateway.yaml           # Gateway deployment + NodePort service (30009)
-  chat.yaml              # Chat deployment + ClusterIP service
-  presence.yaml          # Presence deployment + ClusterIP service
-  history.yaml           # History deployment + ClusterIP service
-  jobs/seed-job.yaml     # MongoDB seed job (sample users + messages)
-tests/                   # pytest integration tests (register → login → access → logout)
-scripts/seed.py          # MongoDB seeding script (users + discussions)
-terraform/               # GKE infrastructure (VPC, GKE cluster, Artifact Registry)
-justfile                 # Orchestration (see below)
+Needs `gcloud` logged in, and `terraform/terraform.tfvars` filled from its example.
+
+```bash
+just gke setup     # cluster and registry
+just gke deploy    # build, push and deploy the current commit
+just gke teardown
 ```
 
-## Just Targets
-
-| Target | Description |
-|--------|-------------|
-| `just deploy` | Build all images and deploy everything (includes seeding) |
-| `just test` | Run unit + integration tests |
-| `just unit-test` | Run unit tests only |
-| `just integration-test` | Run integration tests only |
-| `just port-forward` | Forward ports: gateway (8080), presence (50051), redis (6379), mongodb (27017), history (8000) |
-| `just status` | Show pods and services |
-| `just gateway rebuild` | Rebuild + redeploy gateway |
-| `just accounts rebuild` | Rebuild + redeploy accounts service |
-| `just chat rebuild` | Rebuild + redeploy chat service |
-| `just history rebuild` | Rebuild + redeploy history service |
-| `just seed` | Seed MongoDB with sample users and discussions |
-| `just seed-build` | Build the MongoDB seed Docker image |
-| `just seed-deploy` | Deploy the MongoDB seed job to Kubernetes |
-| `just clean` | Delete the `godzilla` namespace |
-
-### GKE Deployment
-
-| Target | Description |
-|--------|-------------|
-| `just gke-setup` | Create GKE cluster with Terraform |
-| `just gke-auth` | Configure Docker auth for GCP Artifact Registry |
-| `just gke-push` | Build and push all images to Artifact Registry |
-| `just gke-deploy` | Deploy to GKE (uses Artifact Registry images) |
-| `just gke` | Full GKE deployment (setup + push + deploy) |
-| `just gke-teardown` | Destroy GKE infrastructure |
-
-
-Requires:
-- `gcloud` CLI authenticated with a GCP project
-- `terraform` for infrastructure provisioning
-- `docker buildx` for multi-platform builds
-- Project ID configured in `terraform/terraform.tfvars`
+external-dns reads its OVH credentials from the `ovh-credentials` secret, created by hand in the `godzilla` namespace.

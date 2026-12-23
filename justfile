@@ -1,149 +1,76 @@
-mod gateway 'services/gateway'
-mod accounts 'services/accounts'
-mod presence 'services/presence'
-mod chat 'services/chat'
-mod history 'services/history'
+kubectl := "kubectl --context minikube --namespace godzilla"
+all := "accounts chat gateway history presence"
 
-namespace := "godzilla"
+default:
+    @just --list --list-submodules
 
-# --- Top-level targets ---
+[doc('Every check: the hooks, gitleaks over history, the manifests, the unit tests')]
+ci:
+    prek run --all-files
+    prek run --all-files --hook-stage manual gitleaks-history
+    just k8s-check
+    just test
 
-default: unit-test deploy integration-test
+[doc('Install the dependencies of every service, and the git hooks')]
+setup:
+    cd services/accounts && bundle install
+    cd services/chat && npm ci
+    cd services/history && uv sync
+    prek install
 
-deploy: build namespace deploy-services wait seed-deploy status
+[doc("Every service's unit tests")]
+test:
+    cd services/accounts && bundle exec ruby test/app_test.rb
+    cd services/chat && npm test
+    cd services/gateway && busted test/gateway_test.lua
+    cd services/history && uv run pytest
+    cd services/presence && go test -race ./...
 
-# --- Minikube ---
+[doc('End-to-end tests against minikube, or the gateway at BASE_URL')]
+test-e2e:
+    uv run --project tests pytest tests
 
-port-forward:
-    kubectl port-forward -n {{namespace}} svc/gateway-svc 8080:80 &
-    kubectl port-forward -n {{namespace}} svc/presence-svc 50051:50051 &
-    kubectl port-forward -n {{namespace}} svc/redis-service 6379:6379 &
-    kubectl port-forward -n {{namespace}} svc/mongodb 27017:27017 &
-    kubectl port-forward -n {{namespace}} svc/history-svc 8000:8000 &
-    @echo "Forwarding gateway → localhost:8080, presence → localhost:50051"
-    @echo "Forwarding redis → localhost:6379, mongodb → localhost:27017"
-    @echo "Forwarding history → localhost:8000"
-    @wait
+[doc('Render both overlays and validate them without a cluster')]
+k8s-check:
+    @scripts/k8s-check.sh
 
-# --- Build targets ---
+[doc('Regenerate the Go code of proto/presence.proto')]
+proto:
+    protoc -I proto presence.proto \
+        --go_out=services/presence --go_opt=module=github.com/adrienschuler/godzilla \
+        --go-grpc_out=services/presence --go-grpc_opt=module=github.com/adrienschuler/godzilla
 
-build:
-    just gateway build
-    just accounts build
-    just presence build
-    just chat build
-    just history build
+[doc('Build the images and load them into minikube: all of them, or e.g. just build chat')]
+build *services=all:
+    docker buildx bake --load {{ services }}
+    minikube image load {{ prepend("godzilla/", append(":dev", services)) }}
 
-# --- Kubernetes targets ---
+[doc('Build, then deploy to minikube: every service, or e.g. just deploy chat')]
+deploy *services=all: (build services)
+    {{ kubectl }} apply -k k8s/base
+    {{ kubectl }} rollout restart {{ prepend("deployment/", services) }}
+    {{ kubectl }} rollout status deployment --timeout=120s
 
-namespace:
-    kubectl create namespace {{namespace}} --dry-run=client -o yaml | kubectl apply -f -
-    kubectl config set-context --current --namespace={{namespace}}
-
-redis:
-    kubectl apply -f k8s/redis.yaml
-
-mongodb:
-    kubectl apply -f k8s/mongodb.yaml
-
-deploy-services: redis mongodb
-    just accounts deploy
-    just presence deploy
-    just chat deploy
-    just history deploy
-    just gateway deploy
-
-# --- Status / wait ---
-
-wait:
-    @echo "Waiting for deployments to be ready..."
-    kubectl rollout status deployment/redis --timeout=60s
-    kubectl rollout status deployment/mongodb --timeout=60s
-    kubectl rollout status deployment/accounts --timeout=60s
-    kubectl rollout status deployment/presence --timeout=60s
-    kubectl rollout status deployment/chat --timeout=60s
-    kubectl rollout status deployment/history --timeout=60s
-    kubectl rollout status deployment/gateway --timeout=60s
-
-status:
-    @echo ""
-    @echo "Pods:"
-    kubectl get pods
-    @echo ""
-    @echo "Services:"
-    kubectl get services
-
-# --- Tests ---
-
-unit-test:
-    just gateway test
-    just accounts test
-    just presence test
-    just chat test
-    just history test
-
-integration-test:
-    uv run --project tests pytest tests/test_auth_flow.py -v --tb=short
-
-test: unit-test integration-test
-
-# --- Seed ---
-
+[doc('Replace the data in minikube with sample users and a discussion')]
 seed:
-    uv run --with pymongo --with bcrypt --with dnspython scripts/seed.py
+    #!/usr/bin/env bash
+    set -euo pipefail
+    # On a free port: a fixed one could be a local MongoDB's, whose data the seed would wipe.
+    exec 3< <(exec {{ kubectl }} port-forward svc/mongodb :27017)
+    trap 'kill $!' EXIT
+    read -r _ _ address _ <&3
+    MONGO_URI="mongodb://$address/godzilla" uv run --script scripts/seed.py
 
-seed-build:
-    docker build -t mongodb-seed:latest -f scripts/Dockerfile.seed .
+[doc('Forward localhost:8080 to the gateway')]
+port-forward:
+    {{ kubectl }} port-forward svc/gateway-svc 8080:80
 
-seed-deploy: seed-build
-    -kubectl delete job mongodb-seed -n {{namespace}} --ignore-not-found=true
-    kubectl apply -f k8s/jobs/seed-job.yaml
-    kubectl wait --for=condition=complete job/mongodb-seed -n {{namespace}} --timeout=60s
-    kubectl logs job/mongodb-seed -n {{namespace}}
+[doc('Pods and services in minikube')]
+status:
+    {{ kubectl }} get pods,services
 
-# --- Cleanup ---
-
+[doc('Delete everything from minikube, data included')]
 clean:
-    kubectl delete namespace {{namespace}} --ignore-not-found=true
+    kubectl --context minikube delete namespace godzilla --ignore-not-found
 
-# --- GKE ---
-
-region := "europe-west1"
-registry := region + "-docker.pkg.dev"
-project_id := `grep 'project_id' terraform/terraform.tfvars | sed 's/.*= *"\(.*\)"/\1/'`
-repo := registry + "/" + project_id + "/godzilla"
-
-gke-setup:
-    cd terraform && terraform init && terraform apply
-    gcloud container clusters get-credentials godzilla --zone europe-west1-b --project {{project_id}}
-
-gke-auth:
-    gcloud auth configure-docker {{registry}}
-
-gke-push: gke-auth
-    docker buildx build --platform linux/amd64 --push -t {{repo}}/gateway:latest services/gateway/
-    docker buildx build --platform linux/amd64 --push -t {{repo}}/accounts:latest services/accounts/
-    docker buildx build --platform linux/amd64 --push -t {{repo}}/presence:latest services/presence/
-    docker buildx build --platform linux/amd64 --push -t {{repo}}/chat:latest -f services/chat/Dockerfile .
-    docker buildx build --platform linux/amd64 --push -t {{repo}}/history:latest services/history/
-    docker buildx build --platform linux/amd64 --push -t {{repo}}/mongodb-seed:latest -f scripts/Dockerfile.seed .
-
-gke-deploy: unit-test namespace
-    for f in k8s/*.yaml; do printf '\n---\n'; cat "$f"; done | sed 's|image: \(.*\):latest|image: {{repo}}/\1:latest|' | kubectl apply -f -
-    @echo "Waiting for deployments to be ready..."
-    kubectl rollout status deployment/mongodb -n {{namespace}} --timeout=120s
-    kubectl rollout status deployment/accounts -n {{namespace}} --timeout=120s
-    kubectl rollout status deployment/presence -n {{namespace}} --timeout=120s
-    kubectl rollout status deployment/chat -n {{namespace}} --timeout=120s
-    kubectl rollout status deployment/history -n {{namespace}} --timeout=120s
-    kubectl rollout status deployment/gateway -n {{namespace}} --timeout=120s
-    -kubectl delete job mongodb-seed -n {{namespace}} --ignore-not-found=true
-    sed 's|image: mongodb-seed:latest|image: {{repo}}/mongodb-seed:latest|' k8s/jobs/seed-job.yaml | kubectl apply -f -
-    kubectl wait --for=condition=complete job/mongodb-seed -n {{namespace}} --timeout=60s
-    kubectl logs job/mongodb-seed -n {{namespace}}
-    just integration-test
-
-gke: gke-setup gke-push gke-deploy
-
-gke-teardown:
-    cd terraform && terraform destroy
+mod gke 'just/gke.just'

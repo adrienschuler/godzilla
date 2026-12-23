@@ -1,40 +1,32 @@
-require "sinatra"
-require "sinatra/json"
-require "mongo"
-require "redis"
+# frozen_string_literal: true
+
 require "bcrypt"
-require "securerandom"
 require "json"
 require "logger"
+require "mongo"
+require "redis"
+require "securerandom"
+require "sinatra"
 
-BCRYPT_COST    = 12
-SESSION_TTL    = 86_400 # 24 hours
-COOKIE_NAME    = "auth_token"
-SESSION_PREFIX = "session:"
+BCRYPT_COST = 12
+COOKIE_NAME = "auth_token"
+# bcrypt ignores what follows the 72nd byte.
+PASSWORD_BYTES = 8..72
+SESSION_TTL = 86_400
+# Travels in an HTTP header, whose parsers trim whitespace: "alice " would pass for "alice".
+USERNAME = /\A[a-zA-Z0-9_-]{1,32}\z/
+# Checked when the user is unknown, so that both failures take the same time.
+UNKNOWN_USER_HASH = BCrypt::Password.create(SecureRandom.hex, cost: BCRYPT_COST).to_s
 
 configure do
-  set :port, ENV.fetch("PORT", "8081").to_i
-  set :bind, "0.0.0.0"
   set :logger, Logger.new($stdout)
-  set :logging, true
 end
 
 configure :development, :production do
-  # MongoDB
-  mongo_uri = ENV.fetch("MONGO_URI", "mongodb://localhost:27017")
-  db_name   = ENV.fetch("MONGO_DB", "godzilla")
-  mongo_client = Mongo::Client.new(mongo_uri, database: db_name)
-  users = mongo_client[:users]
-  users.indexes.create_one({ username: 1 }, unique: true)
-  set :users, users
-  set :mongo_client, mongo_client
-
-  # Redis
-  redis_host = ENV.fetch("REDIS_SERVICE_SERVICE_HOST", "127.0.0.1")
-  redis_port = ENV.fetch("REDIS_SERVICE_SERVICE_PORT", "6379")
-  set :redis, Redis.new(host: redis_host, port: redis_port.to_i)
-
-  settings.logger.info("connected to mongodb and redis")
+  mongo = Mongo::Client.new(ENV.fetch("MONGO_URI", "mongodb://localhost:27017/godzilla"))
+  mongo[:users].indexes.create_one({ username: 1 }, unique: true)
+  set :mongo, mongo
+  set :redis, Redis.new(url: ENV.fetch("REDIS_URL", "redis://localhost:6379"))
 end
 
 before do
@@ -42,78 +34,74 @@ before do
 end
 
 helpers do
-  def json_body
-    @json_body ||= JSON.parse(request.body.read, symbolize_names: true)
+  def reject(status_code, message)
+    halt status_code, { status: "error", message: message }.to_json
+  end
+
+  def credentials
+    body = JSON.parse(request.body.read)
+    pair = body.values_at("username", "password") if body.is_a?(Hash)
+    return pair if pair&.all? { |value| value.is_a?(String) && !value.empty? }
+
+    reject 400, "Username and password are required"
   rescue JSON::ParserError
-    nil
+    reject 400, "Invalid JSON"
   end
 
-  def error_response(status_code, message)
-    halt status_code, json(status: "error", message: message)
-  end
+  def session_key(token) = "session:#{token}"
 end
-
-# --- Routes ---
 
 get "/healthz" do
   settings.redis.ping
-  settings.mongo_client.database.command(ping: 1)
-  json status: "ok"
-rescue => e
+  settings.mongo.database.command(ping: 1)
+  { status: "ok" }.to_json
+rescue Redis::BaseError, Mongo::Error => e
   settings.logger.error("healthz failed: #{e.message}")
-  error_response 503, "service unavailable"
+  reject 503, "Service unavailable"
 end
 
 post "/user/register" do
-  body = json_body
-  error_response 400, "Username and password are required" unless body && body[:username].to_s != "" && body[:password].to_s != ""
-
-  hashed = BCrypt::Password.create(body[:password], cost: BCRYPT_COST)
+  username, password = credentials
+  reject 400, "Username must be 1 to 32 letters, digits, - or _" unless USERNAME.match?(username)
+  reject 400, "Password must be 8 to 72 bytes" unless PASSWORD_BYTES.cover?(password.bytesize)
 
   begin
-    settings.users.insert_one(username: body[:username], password: hashed.to_s)
+    settings.mongo[:users].insert_one(
+      username: username,
+      password: BCrypt::Password.create(password, cost: BCRYPT_COST).to_s
+    )
   rescue Mongo::Error::OperationFailure => e
-    if e.message.include?("duplicate key") || e.code == 11_000
-      error_response 409, "Username already exists"
-    end
-    raise
+    raise unless e.code == 11_000
+
+    reject 409, "Username already exists"
   end
 
-  settings.logger.info("user registered: #{body[:username]}")
+  settings.logger.info("user registered: #{username}")
   status 201
-  json status: "success", message: "User registered successfully"
+  { status: "success", message: "User registered successfully" }.to_json
 end
 
 post "/user/login" do
-  body = json_body
-  error_response 400, "Username and password are required" unless body && body[:username].to_s != "" && body[:password].to_s != ""
+  username, password = credentials
+  user = settings.mongo[:users].find(username: username).first
+  hash = BCrypt::Password.new(user ? user["password"] : UNKNOWN_USER_HASH)
+  reject 401, "Invalid credentials" unless hash == password
 
-  doc = settings.users.find(username: body[:username]).first
-  error_response 401, "Invalid credentials" unless doc
-
-  stored = BCrypt::Password.new(doc["password"])
-  error_response 401, "Invalid credentials" unless stored == body[:password]
-
-  session_id = SecureRandom.hex(32)
-  settings.redis.setex("#{SESSION_PREFIX}#{session_id}", SESSION_TTL, body[:username])
-
-  response.set_cookie(COOKIE_NAME, {
-    value: session_id,
-    max_age: SESSION_TTL,
-    path: "/",
-    httponly: true,
-    same_site: :lax
-  })
-
-  json status: "success", message: "Logged in successfully"
+  token = SecureRandom.hex(32)
+  settings.redis.setex(session_key(token), SESSION_TTL, username)
+  response.set_cookie(
+    COOKIE_NAME,
+    value: token, max_age: SESSION_TTL, path: "/", httponly: true, same_site: :lax, secure: request.ssl?
+  )
+  { status: "success", message: "Logged in successfully" }.to_json
 end
 
 post "/user/logout" do
   token = request.cookies[COOKIE_NAME]
-  settings.redis.del("#{SESSION_PREFIX}#{token}") if token
-
+  if token
+    settings.redis.del(session_key(token))
+    settings.redis.publish("session:revoked", token)
+  end
   response.delete_cookie(COOKIE_NAME, path: "/")
-
-  json status: "success", message: "Logged out"
+  { status: "success", message: "Logged out" }.to_json
 end
-

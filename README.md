@@ -112,7 +112,7 @@ just port-forward  # localhost:8080 → gateway
 | PUT | `/discussion/{id}/users/{username}` | ✓ | Invite a user |
 | WS | `/socket.io/` | ✓ | Real-time chat ([events](services/chat/README.md)) |
 
-Login and registration share a limit of 10 requests per second per IP.
+Login and registration share a limit of 1 request per second per IP, after a burst of 15.
 
 ```bash
 http POST :8080/user/register username=alice password=secret123

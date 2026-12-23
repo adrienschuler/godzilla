@@ -1,52 +1,36 @@
+# frozen_string_literal: true
+
 ENV["RACK_ENV"] = "test"
 
-require "minitest/autorun"
-require "rack/test"
-require "mock_redis"
 require "json"
+require "minitest/autorun"
+require "mock_redis"
+require "rack/test"
 
-# Stub MongoDB collection for tests
 class FakeCollection
   def initialize
-    @docs = []
-    @has_unique_index = false
-  end
-
-  def indexes
-    self
-  end
-
-  def create_one(_keys, **_opts)
-    @has_unique_index = true
+    @docs = {}
   end
 
   def insert_one(doc)
-    if @has_unique_index && @docs.any? { |d| d["username"] == doc[:username] }
-      error = Mongo::Error::OperationFailure.new("duplicate key error", nil,
-        code: 11_000, code_name: "DuplicateKey")
-      raise error
-    end
-    @docs << { "username" => doc[:username], "password" => doc[:password] }
+    raise Mongo::Error::OperationFailure.new("duplicate key error", nil, code: 11_000) if @docs.key?(doc[:username])
+
+    @docs[doc[:username]] = doc.transform_keys(&:to_s)
   end
 
   def find(query)
-    results = @docs.select { |d| d["username"] == query[:username] }
-    results
-  end
-
-  def delete_many(_filter = {})
-    @docs.clear
+    [@docs[query[:username]]].compact
   end
 end
 
-class FakeMongoClient
-  def database
-    self
+class FakeMongo
+  def initialize
+    @users = FakeCollection.new
   end
 
-  def command(**_opts)
-    true
-  end
+  def [](_name) = @users
+  def database = self
+  def command(**) = [{ "ok" => 1 }]
 end
 
 require_relative "../app"
@@ -59,13 +43,9 @@ class AppTest < Minitest::Test
   end
 
   def setup
-    @users = FakeCollection.new
-    @users.indexes.create_one({ username: 1 }, unique: true)
     @redis = MockRedis.new
-
-    app.set :users, @users
+    app.set :mongo, FakeMongo.new
     app.set :redis, @redis
-    app.set :mongo_client, FakeMongoClient.new
   end
 
   def json_response
@@ -76,29 +56,39 @@ class AppTest < Minitest::Test
     post path, body.to_json, "CONTENT_TYPE" => "application/json"
   end
 
-  # --- /healthz ---
-
   def test_healthz
     get "/healthz"
     assert_equal 200, last_response.status
     assert_equal "ok", json_response["status"]
   end
 
-  # --- /user/register ---
-
   def test_register_success
-    post_json "/user/register", { username: "alice", password: "secret" }
+    post_json "/user/register", { username: "alice", password: "secret123" }
     assert_equal 201, last_response.status
     assert_equal "success", json_response["status"]
   end
 
   def test_register_duplicate
-    post_json "/user/register", { username: "alice", password: "secret" }
+    post_json "/user/register", { username: "alice", password: "secret123" }
     assert_equal 201, last_response.status
 
-    post_json "/user/register", { username: "alice", password: "other" }
+    post_json "/user/register", { username: "alice", password: "other1234" }
     assert_equal 409, last_response.status
     assert_includes json_response["message"], "already exists"
+  end
+
+  def test_register_rejects_ambiguous_usernames
+    ["alice ", "al\nice", "al ice", "../alice", "a" * 33].each do |username|
+      post_json "/user/register", { username: username, password: "secret123" }
+      assert_equal 400, last_response.status, username.inspect
+    end
+  end
+
+  def test_register_rejects_password_length
+    ["short", "a" * 73].each do |password|
+      post_json "/user/register", { username: "alice", password: password }
+      assert_equal 400, last_response.status, password
+    end
   end
 
   def test_register_missing_fields
@@ -111,13 +101,11 @@ class AppTest < Minitest::Test
     assert_equal 400, last_response.status
   end
 
-  # --- /user/login ---
-
   def test_login_success
-    post_json "/user/register", { username: "bob", password: "pass123" }
+    post_json "/user/register", { username: "bob", password: "pass1234" }
     assert_equal 201, last_response.status
 
-    post_json "/user/login", { username: "bob", password: "pass123" }
+    post_json "/user/login", { username: "bob", password: "pass1234" }
     assert_equal 200, last_response.status
     assert_equal "success", json_response["status"]
 
@@ -126,7 +114,7 @@ class AppTest < Minitest::Test
   end
 
   def test_login_wrong_password
-    post_json "/user/register", { username: "bob", password: "pass123" }
+    post_json "/user/register", { username: "bob", password: "pass1234" }
     post_json "/user/login", { username: "bob", password: "wrong" }
     assert_equal 401, last_response.status
   end
@@ -136,12 +124,28 @@ class AppTest < Minitest::Test
     assert_equal 401, last_response.status
   end
 
+  def test_login_rejects_mongo_operators
+    post_json "/user/register", { username: "bob", password: "pass1234" }
+    post_json "/user/login", { username: { "$ne" => "" }, password: "pass1234" }
+    assert_equal 400, last_response.status
+  end
+
+  def test_login_rejects_non_object_body
+    post_json "/user/login", ["bob"]
+    assert_equal 400, last_response.status
+  end
+
+  def test_cookie_is_secure_behind_https
+    post_json "/user/register", { username: "bob", password: "pass1234" }
+    header "X-Forwarded-Proto", "https"
+    post_json "/user/login", { username: "bob", password: "pass1234" }
+    assert_match(/; secure/i, last_response.headers["set-cookie"])
+  end
+
   def test_login_missing_fields
     post_json "/user/login", { username: "", password: "" }
     assert_equal 400, last_response.status
   end
-
-  # --- /user/logout ---
 
   def test_logout
     post "/user/logout"
@@ -150,17 +154,19 @@ class AppTest < Minitest::Test
   end
 
   def test_logout_clears_session
-    post_json "/user/register", { username: "carol", password: "pass" }
-    post_json "/user/login", { username: "carol", password: "pass" }
+    post_json "/user/register", { username: "carol", password: "pass1234" }
+    post_json "/user/login", { username: "carol", password: "pass1234" }
 
     cookie = last_response.headers["set-cookie"]
     token = cookie[/auth_token=([^;]+)/, 1]
     assert @redis.exists?("session:#{token}")
 
+    published = []
+    @redis.define_singleton_method(:publish) { |*message| published << message }
     set_cookie "auth_token=#{token}"
     post "/user/logout"
     assert_equal 200, last_response.status
     refute @redis.exists?("session:#{token}")
+    assert_equal [["session:revoked", token]], published
   end
-
 end

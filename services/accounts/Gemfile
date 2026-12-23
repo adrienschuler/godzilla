@@ -1,15 +1,16 @@
+# frozen_string_literal: true
+
 source "https://rubygems.org"
 
-gem "sinatra"
-gem "sinatra-contrib"
-gem "puma"
-gem "mongo"
-gem "bigdecimal"
-gem "redis"
 gem "bcrypt"
+gem "mongo"
+gem "puma"
+gem "redis"
+gem "sinatra"
 
-group :test do
-  gem "rack-test"
-  gem "mock_redis"
+group :development, :test do
   gem "minitest"
+  gem "mock_redis"
+  gem "rack-test"
+  gem "rubocop", require: false
 end

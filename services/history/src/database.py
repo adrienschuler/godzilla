@@ -1,8 +1,6 @@
-from motor.motor_asyncio import AsyncIOMotorClient
 import os
 
-MONGODB_URI = os.getenv("MONGODB_URI", "mongodb://mongodb:27017")
-DATABASE_NAME = os.getenv("DATABASE_NAME", "godzilla")
+from pymongo import AsyncMongoClient
 
-client = AsyncIOMotorClient(MONGODB_URI)
-db = client[DATABASE_NAME]
+client = AsyncMongoClient(os.getenv("MONGO_URI", "mongodb://localhost:27017/godzilla"), tz_aware=True)
+db = client.get_default_database()

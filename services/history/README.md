@@ -1,37 +1,16 @@
-# History Service
+# History
 
-Stores and retrieves chat message history. Built with FastAPI, backed by MongoDB.
-
-## API
-
-All endpoints require the `X-Authenticated-User` header.
+Discussions and messages, in MongoDB (`MONGO_URI`). Every endpoint needs `X-Authenticated-User`, and a discussion the user does not belong to answers 404.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `GET` | `/discussion` | List user's discussions (most recent first) |
-| `GET` | `/discussion/{id}/messages` | Get messages with cursor-based pagination |
-| `POST` | `/discussion/{id}/messages` | Add messages to a discussion |
-| `GET` | `/health` | Health check |
+| GET | `/discussion` | The user's discussions, latest first |
+| GET | `/discussion/{id}/messages` | A page of messages |
+| POST | `/discussion/{id}/messages` | Add 1–100 messages `[{"text": "…"}]`, creating the discussion if it is new |
+| PUT | `/discussion/{id}/users/{username}` | Invite a user, creating the discussion if it is new. The username is not checked against accounts |
+| GET | `/health` | |
 
-## Examples
-
-```sh
-# list discussions
-http :8000/discussion X-Authenticated-User:alice
-
-# get messages (with pagination)
-http :8000/discussion/{id}/messages X-Authenticated-User:alice limit==50
-
-# add messages
-http POST :8000/discussion/1234/messages X-Authenticated-User:alice '[0][text]=hello'
-```
-
-## Development
-
-```sh
-just test          # run tests
-just build         # build docker image
-just deploy        # deploy to minikube
-just rebuild       # test + build + deploy
-just logs          # tail pod logs
+```bash
+uv run uvicorn src.main:app
+uv run pytest
 ```

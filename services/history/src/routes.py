@@ -1,49 +1,55 @@
-from fastapi import APIRouter, Depends, HTTPException, Query, Request
+from typing import Annotated
 
-from .models import (
-    AddMessagesResponse,
-    DiscussionResponse,
-    MessageCreate,
-    MessagesResponse,
-)
+from fastapi import APIRouter, Depends, Header, HTTPException, Path, Query
+from pydantic import Field
+
 from . import service
+from .models import Discussion, MessagePage, NewMessage, PostedMessages
 
-router = APIRouter()
+OBJECT_ID = "^[0-9a-f]{24}$"
+# The rule of accounts.
+USERNAME = "^[a-zA-Z0-9_-]{1,32}$"
 
-
-def get_user(request: Request) -> str:
-    user = request.headers.get("X-Authenticated-User")
-    if not user:
-        raise HTTPException(status_code=401, detail="Unauthorized")
-    return user
+router = APIRouter(prefix="/discussion")
 
 
-@router.get("/discussion", response_model=list[DiscussionResponse])
-async def get_discussions(user: str = Depends(get_user)):
-    """Get discussions for the current user, sorted by most recently updated."""
+def authenticated_user(x_authenticated_user: Annotated[str | None, Header()] = None) -> str:
+    """Trust the gateway, the only pod the network policies let in."""
+    if not x_authenticated_user:
+        raise HTTPException(401, "Unauthorized")
+    return x_authenticated_user
+
+
+User = Annotated[str, Depends(authenticated_user)]
+DiscussionId = Annotated[str, Path(pattern=OBJECT_ID)]
+
+
+@router.get("")
+async def get_discussions(user: User) -> list[Discussion]:
     return await service.list_discussions(user)
 
 
-@router.get("/discussion/{discussion_id}/messages", response_model=MessagesResponse)
+@router.put("/{discussion_id}/users/{username}", status_code=204)
+async def add_user(
+    discussion_id: DiscussionId, username: Annotated[str, Path(pattern=USERNAME)], user: User
+) -> None:
+    await service.add_user(discussion_id, user, username)
+
+
+@router.get("/{discussion_id}/messages")
 async def get_messages(
-    discussion_id: str,
-    cursor: str | None = None,
-    limit: int = Query(20, ge=1, le=100),
-    _user: str = Depends(get_user),
-):
-    """Get messages for a discussion with cursor-based pagination (newest first)."""
-    return await service.list_messages(discussion_id, cursor, limit)
+    discussion_id: DiscussionId,
+    user: User,
+    cursor: Annotated[str | None, Query(pattern=OBJECT_ID)] = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 20,
+) -> MessagePage:
+    return await service.list_messages(discussion_id, user, cursor, limit)
 
 
-@router.post("/discussion/{discussion_id}/messages", response_model=AddMessagesResponse)
+@router.post("/{discussion_id}/messages")
 async def add_messages(
-    discussion_id: str,
-    messages: list[MessageCreate],
-    user: str = Depends(get_user),
-):
-    """Add a batch of messages to a discussion."""
-    if not messages:
-        raise HTTPException(status_code=400, detail="No messages provided")
-    return await service.create_messages(
-        discussion_id, user, [msg.text for msg in messages]
-    )
+    discussion_id: DiscussionId,
+    user: User,
+    messages: Annotated[list[NewMessage], Field(min_length=1, max_length=100)],
+) -> PostedMessages:
+    return await service.create_messages(discussion_id, user, [m.text for m in messages])

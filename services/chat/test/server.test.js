@@ -9,23 +9,18 @@ const WORK = '699b1f0e8c4a2d0012ab34ce';
 const MEMBERS = { [FILM]: ['alice', 'bob'], [WORK]: ['alice', 'carol'] };
 
 function fakePresence() {
-  const online = [];
+  let online = [];
   const typing = new Set();
   return {
-    userConnected: async (username) => {
-      online.push(username);
-      return online.toSorted();
-    },
-    userDisconnected: async (username) => {
-      online.splice(online.indexOf(username), 1);
-      typing.delete(username);
+    setOnlineUsers: async (usernames) => {
+      online = [...new Set(usernames)].toSorted();
+      return online;
     },
     setTyping: async (username, isTyping) => {
       if (isTyping) typing.add(username);
       else typing.delete(username);
     },
-    getOnlineUsers: async () => online.toSorted(),
-    getTypingUsers: async () => [...typing],
+    getTypingUsers: async () => [...typing].filter((username) => online.includes(username)),
   };
 }
 
@@ -174,21 +169,23 @@ describe('chat server', () => {
     assert.deepEqual(await once(bob, 'presence'), [{ online: ['bob'] }]);
   });
 
-  it('records a user who leaves before presence answered', async () => {
+  it('keeps a user online until their last socket closes', async () => {
     const { client: bob } = await join('bob');
-    const connected = presence.userConnected;
-    let answer;
-    presence.userConnected = async (username) => {
-      await new Promise((resolve) => (answer = resolve));
-      return connected(username);
-    };
-    const alice = connect({ username: 'alice' });
-    await once(alice, 'welcome');
-    alice.disconnect();
+    const { client: phone } = await join('alice', { token: 'phone' });
+    const { client: laptop } = await join('alice', { token: 'laptop' });
     await new Promise((resolve) => setTimeout(resolve, 50));
-    answer();
-    await once(bob, 'presence');
-    await new Promise((resolve) => setTimeout(resolve, 50));
-    assert.deepEqual(await presence.getOnlineUsers(), ['bob']);
+    phone.disconnect();
+    assert.deepEqual(await once(bob, 'presence'), [{ online: ['alice', 'bob'] }]);
+    laptop.disconnect();
+    assert.deepEqual(await once(bob, 'presence'), [{ online: ['bob'] }]);
+  });
+
+  it('repeats who is online, for a presence that lost it', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const server = createServer({ presence, isMember, logger: false });
+    t.after(() => server.close());
+    const reported = t.mock.method(presence, 'setOnlineUsers');
+    t.mock.timers.tick(30_000);
+    assert.deepEqual(reported.mock.calls[0].arguments, [[]]);
   });
 });

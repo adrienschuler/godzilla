@@ -5,6 +5,7 @@ import { createHistoryClient } from './history-client.js';
 import { createPresenceClient } from './presence-client.js';
 
 const DISCUSSION_ID = /^[0-9a-f]{24}$/;
+const PRESENCE_REPORT_MS = 30_000;
 const SESSION_CHECK_MS = 60_000;
 /** The limit of history, which counts code points. */
 const TEXT_LENGTH = 4096;
@@ -27,6 +28,14 @@ export function createServer({ presence, isMember, isSessionActive, logger = tru
       app.log.warn({ err }, 'presence update failed');
     }
   }
+
+  /** The whole list each time: presence recovers from a crash on either side. */
+  const reportOnline = () =>
+    track(async () => {
+      const usernames = [...io.sockets.sockets.values()].map((socket) => socket.data.username);
+      io.emit('presence', { online: await presence.setOnlineUsers(usernames) });
+    });
+  setInterval(reportOnline, PRESENCE_REPORT_MS).unref();
 
   /** Presence knows who types, not in which discussion. */
   async function typingIn(discussion) {
@@ -78,9 +87,7 @@ export function createServer({ presence, isMember, isSessionActive, logger = tru
     app.log.info({ username }, 'user connected');
     socket.emit('welcome', { username });
 
-    const connected = track(async () => {
-      io.emit('presence', { online: await presence.userConnected(username) });
-    });
+    reportOnline();
 
     socket.on('message', (data) => {
       if (!data?.text || typeof data.text !== 'string' || [...data.text].length > TEXT_LENGTH)
@@ -102,10 +109,8 @@ export function createServer({ presence, isMember, isSessionActive, logger = tru
     socket.on('disconnect', async () => {
       clearInterval(sessionCheck);
       app.log.info({ username }, 'user disconnected');
-      await connected;
+      await reportOnline();
       await track(async () => {
-        await presence.userDisconnected(username);
-        io.emit('presence', { online: await presence.getOnlineUsers() });
         io.to(discussion).emit('typing', { users: await typingIn(discussion) });
       });
     });

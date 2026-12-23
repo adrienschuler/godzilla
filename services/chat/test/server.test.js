@@ -89,6 +89,7 @@ describe('chat server', () => {
     ['a discussion of others', WORK],
     ['a malformed discussion', '../user'],
     ['no discussion', undefined],
+    ['a discussion in an array', [FILM]],
   ]) {
     it(`rejects ${name}`, async () => {
       const client = connect({ username: 'bob', auth: { discussion } });
@@ -133,6 +134,15 @@ describe('chat server', () => {
     assert.equal(reason, 'io server disconnect');
   });
 
+  it('closes a socket whose session expires', async (t) => {
+    t.mock.timers.enable({ apis: ['setInterval'] });
+    const { client: phone } = await join('alice', { token: 'phone' });
+    const disconnected = once(phone, 'disconnect', { signal: AbortSignal.timeout(1000) });
+    revoked.add('phone');
+    t.mock.timers.tick(60_000);
+    assert.equal((await disconnected)[0], 'io server disconnect');
+  });
+
   it('broadcasts only the text of a message', async () => {
     const { client: alice } = await join('alice');
     const { client: bob } = await join('bob');
@@ -145,7 +155,8 @@ describe('chat server', () => {
   it('survives a malformed message', async () => {
     const { client: alice } = await join('alice');
     const { client: bob } = await join('bob');
-    for (const data of [null, 'hello', { text: 42 }, { text: '' }]) alice.emit('message', data);
+    for (const data of [null, 'hello', { text: 42 }, { text: '' }, { text: 'a'.repeat(4097) }])
+      alice.emit('message', data);
     alice.emit('message', { text: 'still here' });
     const [message] = await once(bob, 'message');
     assert.equal(message.data.text, 'still here');

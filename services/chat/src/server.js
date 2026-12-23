@@ -5,6 +5,9 @@ import { createHistoryClient } from './history-client.js';
 import { createPresenceClient } from './presence-client.js';
 
 const DISCUSSION_ID = /^[0-9a-f]{24}$/;
+const SESSION_CHECK_MS = 60_000;
+/** The limit of history, which counts code points. */
+const TEXT_LENGTH = 4096;
 
 export function createServer({ presence, isMember, isSessionActive, logger = true }) {
   const app = fastify({ logger });
@@ -32,7 +35,7 @@ export function createServer({ presence, isMember, isSessionActive, logger = tru
     return (await presence.getTypingUsers()).filter((username) => present.has(username));
   }
 
-  /** A logout before the socket joined its session's room could not close it. */
+  /** Catches what `closeSession` cannot: expiry, and a logout before the socket joined its room. */
   async function closeIfRevoked(socket) {
     try {
       if (await isSessionActive(socket.data.token)) return;
@@ -52,7 +55,11 @@ export function createServer({ presence, isMember, isSessionActive, logger = tru
     const { discussion } = socket.handshake.auth;
     if (!username || !token) return next(new Error('Authentication required'));
     try {
-      if (!DISCUSSION_ID.test(discussion) || !(await isMember(discussion, username))) {
+      if (
+        typeof discussion !== 'string' ||
+        !DISCUSSION_ID.test(discussion) ||
+        !(await isMember(discussion, username))
+      ) {
         return next(new Error('Discussion not found'));
       }
     } catch (err) {
@@ -67,6 +74,7 @@ export function createServer({ presence, isMember, isSessionActive, logger = tru
     const { username, token, discussion } = socket.data;
     socket.join([discussion, `session:${token}`]);
     closeIfRevoked(socket);
+    const sessionCheck = setInterval(closeIfRevoked, SESSION_CHECK_MS, socket);
     app.log.info({ username }, 'user connected');
     socket.emit('welcome', { username });
 
@@ -75,7 +83,8 @@ export function createServer({ presence, isMember, isSessionActive, logger = tru
     });
 
     socket.on('message', (data) => {
-      if (!data?.text || typeof data.text !== 'string') return;
+      if (!data?.text || typeof data.text !== 'string' || [...data.text].length > TEXT_LENGTH)
+        return;
       socket.to(discussion).emit('message', {
         from: username,
         data: { text: data.text },
@@ -91,6 +100,7 @@ export function createServer({ presence, isMember, isSessionActive, logger = tru
     );
 
     socket.on('disconnect', async () => {
+      clearInterval(sessionCheck);
       app.log.info({ username }, 'user disconnected');
       await connected;
       await track(async () => {

@@ -2,30 +2,36 @@
 
 // Interactive Socket.io chat client. Authenticates via a saved session file
 // and provides a readline-based prompt for sending/receiving messages.
-// Usage: chat-cli.js <session-file> [discussion-id]
+// Usage: chat-cli.js <session-file> <discussion-id>
 
-import io from 'socket.io-client';
-import readline from 'readline';
-import pc from 'picocolors';
-import { loadSession } from '../src/session.js';
+import readline from 'node:readline';
+import { stripVTControlCharacters, styleText } from 'node:util';
+import { io } from 'socket.io-client';
+import { loadCookie } from '../src/session.js';
+
+const dim = (text) => styleText('dim', text);
+const me = (text) => styleText('blue', text);
+const other = (text) => styleText('green', text);
+const notice = (text) => styleText('yellow', text);
+
+/** Other users' text must not drive this terminal. */
+const printable = (text) => stripVTControlCharacters(text).replace(/\p{Cc}/gu, ' ');
 
 function formatTypingText(others) {
   if (others.length === 0) return '';
   const verb = others.length === 1 ? 'is' : 'are';
-  return pc.dim(pc.italic(`  ${others.join(', ')} ${verb} typing...`));
+  return styleText(['dim', 'italic'], `  ${others.join(', ')} ${verb} typing...`);
 }
 
 class ChatCli {
-  constructor(endpoint, sessionFile, discussionId) {
-    this.endpoint = endpoint;
-    this.discussionId = discussionId;
-    const { cookie, username } = loadSession(sessionFile);
-    this.sessionCookie = cookie;
-    this.username = username;
+  constructor(endpoint, cookie, discussionId) {
+    this.cookie = cookie;
+    this.messagesUrl = `${endpoint}/discussion/${discussionId}/messages`;
+    this.username = '';
 
-    this.socket = io(this.endpoint, {
-      path: '/socket.io/',
-      extraHeaders: this.sessionCookie ? { Cookie: this.sessionCookie } : {},
+    this.socket = io(endpoint, {
+      extraHeaders: { Cookie: cookie },
+      auth: { discussion: discussionId },
       transports: ['websocket'],
     });
 
@@ -39,22 +45,20 @@ class ChatCli {
     this.typingUsers = [];
     this.lastTypingSent = 0;
     this.onlineUsers = new Set();
+  }
 
+  start() {
     this.bindSocketEvents();
     this.bindInputEvents();
     this.bindProcessEvents();
   }
 
   formatTime(isoString) {
-    return pc.dim(
-      new Date(isoString || Date.now()).toLocaleTimeString('en-GB', {
-        hour12: false,
-      }),
-    );
+    return dim(new Date(isoString || Date.now()).toLocaleTimeString('en-GB', { hour12: false }));
   }
 
   refreshPrompt() {
-    this.rl.setPrompt(this.username ? `${pc.blue(this.username)} ` : '');
+    this.rl.setPrompt(this.username ? `${me(this.username)} ` : '');
   }
 
   clearPromptArea() {
@@ -101,43 +105,33 @@ class ChatCli {
     this.updateTypingStatus(this.typingUsers.filter((u) => u !== username));
   }
 
+  async requestMessages(query, options) {
+    const res = await fetch(this.messagesUrl + query, {
+      ...options,
+      headers: { Cookie: this.cookie, 'Content-Type': 'application/json' },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
   async loadHistory() {
-    if (!this.discussionId) return;
     try {
-      const url = `${this.endpoint}/discussion/${this.discussionId}/messages?limit=10`;
-      const res = await fetch(url, {
-        headers: { Cookie: this.sessionCookie },
-      });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const { messages } = await res.json();
-      // Messages come newest-first, reverse to display chronologically
-      for (const msg of messages.reverse()) {
-        const isMe = msg.user_id === this.username;
-        const name = isMe ? pc.blue(msg.user_id) : pc.green(msg.user_id);
-        console.log(this.formatTime(msg.created_at), name, msg.text);
+      const { messages } = await this.requestMessages('?limit=10');
+      for (const { user_id: user, created_at: at, text } of messages.toReversed()) {
+        const name = user === this.username ? me(user) : other(user);
+        console.log(this.formatTime(at), name, printable(text));
       }
-      if (messages.length > 0) {
-        console.log(pc.dim('--- end of history ---'));
-      }
+      if (messages.length > 0) console.log(dim('--- end of history ---'));
     } catch (err) {
-      console.log(pc.dim(`Could not load history: ${err.message}`));
+      console.log(dim(`Could not load history: ${err.message}`));
     }
   }
 
-  async postMessage(text) {
-    if (!this.discussionId) return;
+  async saveMessage(text) {
     try {
-      const url = `${this.endpoint}/discussion/${this.discussionId}/messages`;
-      await fetch(url, {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Cookie: this.sessionCookie,
-        },
-        body: JSON.stringify([{ text }]),
-      });
-    } catch {
-      // Silently ignore history persistence errors to not disrupt chat
+      await this.requestMessages('', { method: 'POST', body: JSON.stringify([{ text }]) });
+    } catch (err) {
+      this.printLine(null, dim(`Could not save the message: ${err.message}`));
     }
   }
 
@@ -153,47 +147,39 @@ class ChatCli {
     });
 
     this.socket.on('connect_error', (error) => {
-      console.error('Connection error:', error.message);
-      if (
-        error.message.includes('401') ||
-        error.message.includes('Unauthorized')
-      ) {
-        console.error('Authentication failed - session cookie may be invalid');
-      }
+      console.error(`Connection error: ${error.message}`);
       process.exit(1);
     });
 
     this.socket.on('welcome', async (data) => {
-      if (data.username) this.username = data.username;
+      this.username = data.username;
       this.refreshPrompt();
       await this.loadHistory();
     });
 
     this.socket.on('presence', (data) => {
-      const current = new Set(data.online || []);
+      const current = new Set(data.online);
       for (const user of current) {
         if (!this.onlineUsers.has(user) && user !== this.username) {
-          this.printLine(null, pc.yellow(`→ ${user} joined the chat`));
+          this.printLine(null, notice(`→ ${user} joined the chat`));
         }
       }
       for (const user of this.onlineUsers) {
         if (!current.has(user) && user !== this.username) {
           this.removeTypingUser(user);
-          this.printLine(null, pc.yellow(`← ${user} left the chat`));
+          this.printLine(null, notice(`← ${user} left the chat`));
         }
       }
       this.onlineUsers = current;
     });
 
     this.socket.on('message', (data) => {
-      this.printLine(data.timestamp, pc.green(data.from), data.data.text);
+      this.printLine(data.timestamp, other(data.from), printable(data.data.text));
       this.removeTypingUser(data.from);
     });
 
     this.socket.on('typing', (data) => {
-      if (data.users) {
-        this.updateTypingStatus(data.users);
-      }
+      this.updateTypingStatus(data.users);
     });
 
     this.socket.on('disconnect', (reason) => {
@@ -220,9 +206,9 @@ class ChatCli {
       const text = line.trim();
       if (!text) return this.rl.prompt();
       readline.moveCursor(process.stdout, 0, -1);
-      this.printLine(null, pc.blue(this.username), text);
+      this.printLine(null, me(this.username), text);
       this.socket.emit('message', { text });
-      this.postMessage(text);
+      this.saveMessage(text);
       clearTimeout(this.typingTimeout);
       this.setTyping(false);
     });
@@ -244,20 +230,11 @@ class ChatCli {
   }
 }
 
-// CLI entry point
-if (!process.argv[2]) {
-  console.error('Usage: chat-cli.js <session-file> [discussion-id]');
+const [sessionFile, discussionId] = process.argv.slice(2);
+if (!discussionId) {
+  console.error('Usage: chat-cli.js <session-file> <discussion-id>');
   process.exit(1);
 }
 
-try {
-  const sessionFile = process.argv[2];
-  const discussionId = process.argv[3] || process.env.DISCUSSION_ID;
-  const endpoint = process.env.SERVER_URL || 'http://127.0.0.1:8080';
-  const client = new ChatCli(endpoint, sessionFile, discussionId);
-  if (client.sessionCookie) console.log('Cookie:', client.sessionCookie);
-  if (discussionId) console.log('Discussion:', discussionId);
-} catch (err) {
-  console.error(`Failed to start: ${err.message}`);
-  process.exit(1);
-}
+const endpoint = process.env.SERVER_URL || 'http://127.0.0.1:8080';
+new ChatCli(endpoint, loadCookie(sessionFile), discussionId).start();

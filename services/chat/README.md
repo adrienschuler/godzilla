@@ -1,106 +1,25 @@
-# Chat Service
+# Chat
 
-Real-time WebSocket chat with presence tracking via gRPC.
+Socket.io server at `/socket.io/`, WebSocket only. A socket belongs to one discussion, given as `auth.discussion`: history must confirm that the user is a member. Logging out closes the session's sockets, through the `session:revoked` Redis channel. Messages are relayed, not stored: clients post them to history.
 
-## API
+| Event      | From   | Payload                                                                  |
+| ---------- | ------ | ------------------------------------------------------------------------ |
+| `welcome`  | server | `{ username }`                                                           |
+| `message`  | client | `{ text }`                                                               |
+| `message`  | server | `{ from, data: { text }, timestamp }`, to the discussion's other sockets |
+| `typing`   | client | `{ isTyping }`                                                           |
+| `typing`   | server | `{ users }` typing in the discussion                                     |
+| `presence` | server | `{ online }`: every connected user, across discussions                   |
 
-### WebSocket Endpoints
-
-**`/socket.io/`** - Authenticated WebSocket connection
-
-- Requires: `X-Authenticated-User` header or `auth.username`
-- Rejects unauthenticated connections
-
-### HTTP Endpoints
-
-**`GET /health`** - Health check
-
-```json
-{ "status": "ok", "service": "chat" }
-```
-
-**`GET /presence/online`** - Get online users
-
-```json
-{ "online": ["alice", "bob"] }
-```
-
-**`GET /presence/typing`** - Get typing users
-
-```json
-{ "typing": ["alice"] }
-```
-
-### Socket.io Events
-
-**Server → Client:**
-
-- `welcome`: `{ message: string, username: string, timestamp: string }` - Connection welcome message with username
-- `message`: `{ from: string, data: { text: string }, timestamp: string }` - Broadcast message
-- `presence`: `{ online: string[] }` - Online users list (emitted on connect/disconnect)
-- `typing`: `{ users: string[] }` - Users currently typing (broadcast to others)
-
-**Client → Server:**
-
-- `message`: `{ text: string }` - Send chat message
-- `typing`: `{ isTyping: boolean }` - Typing indicator
-
-## Architecture
-
-```mermaid
-graph LR
-    Client -->|WebSocket| Chat[Chat Service]
-    Chat -->|gRPC| Presence[Presence Service]
-```
-
-**Components:**
-
-- `src/server.js` - Fastify + Socket.io server with auth
-- `src/presence-client.js` - gRPC client for presence service
-- `src/session.js` - Session parsing utilities
-- `bin/chat-cli.js` - CLI chat client
-
-## Development
+| Variable        | Default                  |
+| --------------- | ------------------------ |
+| `PORT`          | `3000`                   |
+| `PRESENCE_HOST` | `localhost:50051`        |
+| `HISTORY_URL`   | `http://localhost:8000`  |
+| `REDIS_URL`     | `redis://localhost:6379` |
 
 ```bash
-# Install dependencies
-npm ci
-
-# Run locally (port 3000)
 node src/server.js
-
-# Test
 npm test
-
-# Lint & format
-npm run lint
-npm run format
-
-# Build Docker image
-just build
+SERVER_URL=http://127.0.0.1:8080 npm run chat-cli -- session.json 699b1f0e8c4a2d0012ab34cd
 ```
-
-**Environment Variables:**
-
-- `PORT`: Server port (default: 3000)
-- `PRESENCE_HOST`: Presence service gRPC endpoint (default: localhost:50051)
-- `SERVER_URL`: CLI client target URL
-
-## CLI Client
-
-Interactive terminal chat client using saved session files.
-
-```bash
-# Connect using session file
-npm run chat-cli -- <session-file>
-
-# Override server URL
-SERVER_URL=ws://example.com node bin/chat-cli.js session.json
-```
-
-**Features:**
-
-- Real-time message display with timestamps
-- Typing indicators from other users
-- Online user list updates
-- Session-based authentication

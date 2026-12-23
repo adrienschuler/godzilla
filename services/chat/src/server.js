@@ -1,148 +1,115 @@
 import fastify from 'fastify';
-import { Server as SocketIOServer } from 'socket.io';
-import { PresenceClient } from './presence-client.js';
+import { createClient } from 'redis';
+import { Server } from 'socket.io';
+import { createHistoryClient } from './history-client.js';
+import { createPresenceClient } from './presence-client.js';
 
-/**
- * @typedef {{ text: string }} MessageData
- * @typedef {{ from: string, data: MessageData, timestamp: string }} MessagePayload
- * @typedef {{ message: string, timestamp: string }} WelcomePayload
- */
+const DISCUSSION_ID = /^[0-9a-f]{24}$/;
 
-class Server {
-  constructor({ port = process.env.PORT || 3000 } = {}) {
-    this.port = port;
-    this.app = fastify({ logger: true });
-    this.io = null;
-    this.presence = new PresenceClient();
+export function createServer({ presence, isMember, logger = true }) {
+  const app = fastify({ logger });
+  const io = new Server(app.server, {
+    transports: ['websocket'],
+    serveClient: false,
+    maxHttpBufferSize: 16 * 1024,
+    pingInterval: 10_000,
+    pingTimeout: 5000,
+  });
 
-    this.registerRoutes();
-  }
-
-  registerRoutes() {
-    this.app.get('/health', async () => {
-      return { status: 'ok', service: 'chat' };
-    });
-
-    // Presence proxy endpoints
-    this.app.get('/presence/online', async () => {
-      try {
-        const { usernames } = await this.presence.getOnlineUsers();
-        return { online: usernames || [] };
-      } catch (err) {
-        this.app.log.warn(`presence proxy failed: ${err.message}`);
-        return { error: 'presence_service_unavailable' };
-      }
-    });
-
-    this.app.get('/presence/typing', async () => {
-      try {
-        const { usernames } = await this.presence.getTypingUsers();
-        return { typing: usernames || [] };
-      } catch (err) {
-        this.app.log.warn(`presence proxy failed: ${err.message}`);
-        return { error: 'presence_service_unavailable' };
-      }
-    });
-  }
-
-  setupSocketIO() {
-    this.io = new SocketIOServer(this.app.server, {
-      cors: { origin: '*', methods: ['GET', 'POST'] },
-      path: '/socket.io/',
-      transports: ['websocket'],
-      pingInterval: 10000,
-      pingTimeout: 5000,
-    });
-
-    this.io.use((socket, next) => {
-      const username =
-        socket.handshake.auth.username ||
-        socket.handshake.headers['x-authenticated-user'];
-
-      if (!username) {
-        return next(new Error('Authentication required'));
-      }
-
-      socket.username = username;
-      next();
-    });
-
-    this.io.on('connection', (socket) => this.onConnection(socket));
-  }
-
-  async onConnection(socket) {
-    this.app.log.info(`User ${socket.username} connected via WebSocket`);
-
-    socket.emit('welcome', {
-      message: `Welcome ${socket.username}!`,
-      username: socket.username,
-      timestamp: new Date().toISOString(),
-    });
-
+  /** Chat outlives presence: its failures are logged, not propagated. */
+  async function track(update) {
     try {
-      const { usernames } = await this.presence.userConnected(socket.username);
-      this.io.emit('presence', { online: usernames });
+      await update();
     } catch (err) {
-      this.app.log.warn(`presence.userConnected failed: ${err.message}`);
+      app.log.warn({ err }, 'presence update failed');
     }
+  }
 
-    socket.on('message', (data) => this.onMessage(socket, data));
+  /** Presence knows who types, not in which discussion. */
+  async function typingIn(discussion) {
+    const sockets = await io.in(discussion).fetchSockets();
+    const present = new Set(sockets.map((socket) => socket.data.username));
+    return (await presence.getTypingUsers()).filter((username) => present.has(username));
+  }
 
-    socket.on('typing', async (data) => {
-      try {
-        await this.presence.setTyping(socket.username, !!data?.isTyping);
-        const { usernames } = await this.presence.getTypingUsers();
-        socket.broadcast.emit('typing', { users: usernames });
-      } catch (err) {
-        this.app.log.warn(`presence.setTyping failed: ${err.message}`);
+  app.decorate('closeSession', (token) => io.in(`session:${token}`).disconnectSockets(true));
+  app.get('/health', async () => ({ status: 'ok' }));
+  app.addHook('preClose', async () => io.disconnectSockets(true));
+
+  // The gateway sets both headers, and is the only pod the network policies let in.
+  io.use(async (socket, next) => {
+    const { 'x-authenticated-user': username, 'x-session-token': token } = socket.handshake.headers;
+    const { discussion } = socket.handshake.auth;
+    if (!username || !token) return next(new Error('Authentication required'));
+    try {
+      if (!DISCUSSION_ID.test(discussion) || !(await isMember(discussion, username))) {
+        return next(new Error('Discussion not found'));
       }
+    } catch (err) {
+      app.log.error({ err }, 'membership check failed');
+      return next(new Error('Service unavailable'));
+    }
+    socket.data = { username, token, discussion };
+    next();
+  });
+
+  io.on('connection', (socket) => {
+    const { username, token, discussion } = socket.data;
+    socket.join([discussion, `session:${token}`]);
+    app.log.info({ username }, 'user connected');
+    socket.emit('welcome', { username });
+
+    const connected = track(async () => {
+      io.emit('presence', { online: await presence.userConnected(username) });
     });
+
+    socket.on('message', (data) => {
+      if (!data?.text || typeof data.text !== 'string') return;
+      socket.to(discussion).emit('message', {
+        from: username,
+        data: { text: data.text },
+        timestamp: new Date().toISOString(),
+      });
+    });
+
+    socket.on('typing', (data) =>
+      track(async () => {
+        await presence.setTyping(username, Boolean(data?.isTyping));
+        socket.to(discussion).emit('typing', { users: await typingIn(discussion) });
+      }),
+    );
 
     socket.on('disconnect', async () => {
-      this.app.log.info(`User ${socket.username} disconnected`);
-      try {
-        await this.presence.userDisconnected(socket.username);
-        const [{ usernames: online }, { usernames: typing }] = await Promise.all([
-          this.presence.getOnlineUsers(),
-          this.presence.getTypingUsers(),
-        ]);
-        this.io.emit('presence', { online });
-        this.io.emit('typing', { users: typing || [] });
-      } catch (err) {
-        this.app.log.warn(`presence.userDisconnected failed: ${err.message}`);
-      }
+      app.log.info({ username }, 'user disconnected');
+      await connected;
+      await track(async () => {
+        await presence.userDisconnected(username);
+        io.emit('presence', { online: await presence.getOnlineUsers() });
+        io.to(discussion).emit('typing', { users: await typingIn(discussion) });
+      });
     });
-  }
+  });
 
-  /** @param {import('socket.io').Socket} socket @param {MessageData} data */
-  onMessage(socket, data) {
-    if (!data?.text || typeof data.text !== 'string') return;
-
-    this.app.log.info(
-      `Message from ${socket.username}: ${JSON.stringify(data)}`,
-    );
-
-    const payload = {
-      from: socket.username,
-      data,
-      timestamp: new Date().toISOString(),
-    };
-
-    socket.broadcast.emit('message', payload);
-  }
-
-  async start() {
-    await this.app.listen({ port: this.port, host: '0.0.0.0' });
-    this.setupSocketIO();
-    this.app.log.info(`Fastify server listening on port ${this.port}`);
-    this.app.log.info(
-      `Socket.io server ready on ws://localhost:${this.port}/socket.io/`,
-    );
-  }
+  return app;
 }
 
-const server = new Server();
-server.start().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+if (import.meta.main) {
+  const {
+    PORT = 3000,
+    PRESENCE_HOST = 'localhost:50051',
+    HISTORY_URL = 'http://localhost:8000',
+    REDIS_URL = 'redis://localhost:6379',
+  } = process.env;
+  const app = createServer({
+    presence: createPresenceClient(PRESENCE_HOST),
+    isMember: createHistoryClient(HISTORY_URL).isMember,
+  });
+  const redis = createClient({ url: REDIS_URL });
+  redis.on('error', (err) => app.log.error({ err }, 'redis failed'));
+  app.addHook('onClose', async () => redis.destroy());
+  process.once('SIGTERM', () => app.close());
+
+  await redis.connect();
+  await redis.subscribe('session:revoked', app.closeSession);
+  await app.listen({ port: Number(PORT), host: '0.0.0.0' });
+}

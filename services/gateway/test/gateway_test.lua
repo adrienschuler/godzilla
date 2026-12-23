@@ -1,89 +1,85 @@
--- Mock ngx global
+local TOKEN = ("0123456789abcdef"):rep(4)
+
+local session
+local connect_err
+local get_err
+local forwarded
+
 _G.ngx = {
-    status = 0,
     HTTP_UNAUTHORIZED = 401,
     HTTP_INTERNAL_SERVER_ERROR = 500,
-    INFO = 6, WARN = 5, ERR = 4,
-    null = "\0",
-    var = { uri = "/socket.io/" },
-    req = { set_header = function() end },
-    say = function() end,
-    exit = function() end,
-    log = function() end,
-    re = {
-        match = function(subject)
-            if subject:match("^[a-zA-Z0-9_%-]+$") and #subject <= 128 then return { subject } end
-            return nil
+    ERR = 4,
+    null = {},
+    var = {},
+    req = {
+        set_header = function(name, value)
+            forwarded[name] = value
         end,
     },
-    header = {},
+    exit = function(status)
+        return status
+    end,
+    log = function() end,
+    re = {
+        find = function(subject)
+            return #subject == 64 and subject:match("^%x+$") and 1
+        end,
+    },
 }
 
--- Mock redis
-local mock_redis = {
-    set_timeout = function() end,
-    connect = function() return true end,
-    auth = function() return true end,
-    get = function() return "testuser" end,
-    set_keepalive = function() return true end,
-}
-package.loaded["resty.redis"] = { new = function() return mock_redis end }
-
--- Mock cookie
-local mock_cookie = { get = function() return "valid_token" end }
-package.loaded["resty.cookie"] = { new = function() return mock_cookie end }
-
--- Mock cjson
-package.loaded["cjson"] = {
-    encode = function(t)
-        local p = {}
-        for k, v in pairs(t) do p[#p + 1] = '"' .. k .. '":"' .. tostring(v) .. '"' end
-        return "{" .. table.concat(p, ",") .. "}"
+package.loaded["resty.redis"] = {
+    new = function()
+        return {
+            set_timeout = function() end,
+            set_keepalive = function() end,
+            connect = function()
+                return not connect_err, connect_err
+            end,
+            get = function(_, key)
+                if get_err then
+                    return nil, get_err
+                end
+                return key == "session:" .. TOKEN and session or ngx.null
+            end,
+        }
     end,
 }
 
-local gateway = dofile("services/gateway/gateway.lua")
+local gateway = dofile("gateway.lua")
 
-local function reset()
-    ngx.status = 0
-    mock_redis.connect = function() return true end
-    mock_redis.get = function() return "testuser" end
-    mock_cookie.get = function() return "valid_token" end
-    package.loaded["resty.cookie"].new = function() return mock_cookie end
-end
-
-describe("handle_auth", function()
-    before_each(reset)
-
-    it("sets user header on valid session", function()
-        local hdr = {}
-        ngx.req.set_header = function(k, v) hdr.k, hdr.v = k, v end
-        gateway:handle_auth()
-        assert.are.equal("X-Authenticated-User", hdr.k)
-        assert.are.equal("testuser", hdr.v)
+describe("authenticate", function()
+    before_each(function()
+        session, connect_err, get_err, forwarded = "alice", nil, nil, {}
+        ngx.var.cookie_auth_token = TOKEN
     end)
 
-    it("rejects missing cookie", function()
-        package.loaded["resty.cookie"].new = function() return nil, "err" end
-        gateway:handle_auth()
-        assert.are.equal(401, ngx.status)
+    it("forwards the user and token of a valid session", function()
+        assert.is_nil(gateway.authenticate())
+        assert.are.same({ ["X-Authenticated-User"] = "alice", ["X-Session-Token"] = TOKEN }, forwarded)
     end)
 
-    it("rejects invalid token format", function()
-        mock_cookie.get = function() return "bad token!" end
-        gateway:handle_auth()
-        assert.are.equal(401, ngx.status)
+    it("rejects a missing cookie", function()
+        ngx.var.cookie_auth_token = nil
+        assert.are.equal(401, gateway.authenticate())
     end)
 
-    it("returns 500 on redis failure", function()
-        mock_redis.connect = function() return nil, "refused" end
-        gateway:handle_auth()
-        assert.are.equal(500, ngx.status)
+    it("rejects a malformed token", function()
+        ngx.var.cookie_auth_token = "bad token!"
+        assert.are.equal(401, gateway.authenticate())
     end)
 
-    it("rejects expired/unknown session", function()
-        mock_redis.get = function() return ngx.null end
-        gateway:handle_auth()
-        assert.are.equal(401, ngx.status)
+    it("rejects an unknown session", function()
+        session = nil
+        assert.are.equal(401, gateway.authenticate())
+    end)
+
+    it("fails when redis is unreachable", function()
+        connect_err = "connection refused"
+        assert.are.equal(500, gateway.authenticate())
+    end)
+
+    it("fails when redis does not answer", function()
+        get_err = "timeout"
+        assert.are.equal(500, gateway.authenticate())
     end)
 end)

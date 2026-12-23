@@ -101,6 +101,13 @@ def test_invalid_batch_rejected(alice, body):
     assert alice.post(MESSAGES, json=body).status_code == 422
 
 
+@pytest.mark.parametrize("text", [r'"\ud800"', "NaN"])
+def test_text_json_cannot_echo_rejected(alice, text):
+    body = f'[{{"text": {text}}}]'
+    res = alice.post(MESSAGES, content=body, headers={"Content-Type": "application/json"})
+    assert res.status_code == 422
+
+
 @pytest.mark.parametrize("path", ["/discussion/1234/messages", f"{MESSAGES}?cursor=1234"])
 def test_invalid_id_rejected(alice, path):
     assert alice.get(path).status_code == 422

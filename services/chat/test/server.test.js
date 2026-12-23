@@ -7,7 +7,6 @@ import { createServer } from '../src/server.js';
 const FILM = '699b1f0e8c4a2d0012ab34cd';
 const WORK = '699b1f0e8c4a2d0012ab34ce';
 const MEMBERS = { [FILM]: ['alice', 'bob'], [WORK]: ['alice', 'carol'] };
-const isMember = async (discussion, username) => MEMBERS[discussion].includes(username);
 
 function fakePresence() {
   const online = [];
@@ -33,11 +32,20 @@ function fakePresence() {
 describe('chat server', () => {
   let app;
   let presence;
+  let revoked;
+  let isMember;
   let clients;
 
   beforeEach(async () => {
     presence = fakePresence();
-    app = createServer({ presence, isMember, logger: false });
+    revoked = new Set();
+    isMember = async (discussion, username) => MEMBERS[discussion].includes(username);
+    app = createServer({
+      presence,
+      isMember: (...args) => isMember(...args),
+      isSessionActive: async (token) => !revoked.has(token),
+      logger: false,
+    });
     await app.listen({ port: 0, host: '127.0.0.1' });
     clients = [];
   });
@@ -112,6 +120,17 @@ describe('chat server', () => {
     app.closeSession('phone');
     assert.deepEqual((await disconnected)[0], 'io server disconnect');
     assert.ok(laptop.connected);
+  });
+
+  it('closes a socket whose session is revoked while it connects', async () => {
+    isMember = async () => {
+      revoked.add('phone');
+      app.closeSession('phone');
+      return true;
+    };
+    const phone = connect({ username: 'alice', token: 'phone' });
+    const [reason] = await once(phone, 'disconnect', { signal: AbortSignal.timeout(1000) });
+    assert.equal(reason, 'io server disconnect');
   });
 
   it('broadcasts only the text of a message', async () => {

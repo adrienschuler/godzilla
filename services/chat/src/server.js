@@ -6,7 +6,7 @@ import { createPresenceClient } from './presence-client.js';
 
 const DISCUSSION_ID = /^[0-9a-f]{24}$/;
 
-export function createServer({ presence, isMember, logger = true }) {
+export function createServer({ presence, isMember, isSessionActive, logger = true }) {
   const app = fastify({ logger });
   const io = new Server(app.server, {
     transports: ['websocket'],
@@ -30,6 +30,16 @@ export function createServer({ presence, isMember, logger = true }) {
     const sockets = await io.in(discussion).fetchSockets();
     const present = new Set(sockets.map((socket) => socket.data.username));
     return (await presence.getTypingUsers()).filter((username) => present.has(username));
+  }
+
+  /** A logout before the socket joined its session's room could not close it. */
+  async function closeIfRevoked(socket) {
+    try {
+      if (await isSessionActive(socket.data.token)) return;
+    } catch (err) {
+      app.log.error({ err }, 'session check failed');
+    }
+    socket.disconnect(true);
   }
 
   app.decorate('closeSession', (token) => io.in(`session:${token}`).disconnectSockets(true));
@@ -56,6 +66,7 @@ export function createServer({ presence, isMember, logger = true }) {
   io.on('connection', (socket) => {
     const { username, token, discussion } = socket.data;
     socket.join([discussion, `session:${token}`]);
+    closeIfRevoked(socket);
     app.log.info({ username }, 'user connected');
     socket.emit('welcome', { username });
 
@@ -100,16 +111,20 @@ if (import.meta.main) {
     HISTORY_URL = 'http://localhost:8000',
     REDIS_URL = 'redis://localhost:6379',
   } = process.env;
+  const redis = createClient({ url: REDIS_URL });
   const app = createServer({
     presence: createPresenceClient(PRESENCE_HOST),
     isMember: createHistoryClient(HISTORY_URL).isMember,
+    isSessionActive: async (token) => (await redis.exists(`session:${token}`)) === 1,
   });
-  const redis = createClient({ url: REDIS_URL });
-  redis.on('error', (err) => app.log.error({ err }, 'redis failed'));
-  app.addHook('onClose', async () => redis.destroy());
+  const subscriber = redis.duplicate();
+  for (const client of [redis, subscriber]) {
+    client.on('error', (err) => app.log.error({ err }, 'redis failed'));
+    app.addHook('onClose', async () => client.destroy());
+  }
   process.once('SIGTERM', () => app.close());
 
-  await redis.connect();
-  await redis.subscribe('session:revoked', app.closeSession);
+  await Promise.all([redis.connect(), subscriber.connect()]);
+  await subscriber.subscribe('session:revoked', app.closeSession);
   await app.listen({ port: Number(PORT), host: '0.0.0.0' });
 }

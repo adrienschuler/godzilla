@@ -13,8 +13,8 @@ def test_register_duplicate(base_url, session, user):
     assert session.post(f"{base_url}/user/register", json=user).status_code == 409
 
 
-def test_login_invalid_credentials(base_url):
-    res = requests.post(f"{base_url}/user/login", json={"username": "nobody", "password": "wrong"}, timeout=5)
+def test_login_invalid_credentials(base_url, anonymous):
+    res = anonymous.post(f"{base_url}/user/login", json={"username": "nobody", "password": "wrong"})
     assert res.status_code == 401
     assert not res.cookies
 

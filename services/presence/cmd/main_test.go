@@ -29,7 +29,7 @@ func TestServe(t *testing.T) {
 	t.Cleanup(func() { _ = conn.Close() })
 	client := pb.NewPresenceServiceClient(conn)
 
-	online, err := client.UserConnected(t.Context(), &pb.UserRequest{Username: "alice"})
+	online, err := client.SetOnlineUsers(t.Context(), &pb.SetOnlineUsersRequest{Usernames: []string{"alice"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,38 +44,22 @@ func TestServe(t *testing.T) {
 	}
 	assertUsers(t, typing.Usernames, "alice")
 
-	if _, err = client.UserDisconnected(t.Context(), &pb.UserRequest{Username: "alice"}); err != nil {
-		t.Fatal(err)
-	}
-	online, err = client.GetOnlineUsers(t.Context(), &pb.Empty{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	assertUsers(t, online.Usernames)
-
 	cancel()
 	if err := <-served; err != nil {
 		t.Fatalf("shutdown: %v", err)
 	}
 }
 
-func TestOnlineUntilLastConnectionCloses(t *testing.T) {
+func TestSetOnlineReplacesTheList(t *testing.T) {
 	s := newStore()
-	s.connect("alice")
-	assertUsers(t, s.connect("bob"), "alice", "bob")
-	s.connect("alice")
-
-	s.disconnect("alice")
-	assertUsers(t, s.onlineUsers(), "alice", "bob")
-	s.disconnect("alice")
-	assertUsers(t, s.onlineUsers(), "bob")
-	s.disconnect("alice")
-	assertUsers(t, s.onlineUsers(), "bob")
+	assertUsers(t, s.setOnline([]string{"bob", "alice", "bob"}), "alice", "bob")
+	assertUsers(t, s.setOnline([]string{"bob"}), "bob")
+	assertUsers(t, s.setOnline(nil))
 }
 
 func TestTyping(t *testing.T) {
 	s := newStore()
-	s.connect("alice")
+	s.setOnline([]string{"alice"})
 
 	s.setTyping("alice", true)
 	assertUsers(t, s.typingUsers(), "alice")
@@ -83,7 +67,7 @@ func TestTyping(t *testing.T) {
 	assertUsers(t, s.typingUsers())
 
 	s.setTyping("alice", true)
-	s.disconnect("alice")
+	s.setOnline(nil)
 	assertUsers(t, s.typingUsers())
 	s.setTyping("alice", true)
 	assertUsers(t, s.typingUsers())
@@ -92,7 +76,7 @@ func TestTyping(t *testing.T) {
 func TestTypingExpires(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := newStore()
-		s.connect("alice")
+		s.setOnline([]string{"alice"})
 		s.setTyping("alice", true)
 
 		time.Sleep(typingTTL)

@@ -3,15 +3,14 @@ package presence;
 option go_package = "github.com/adrienschuler/godzilla/gen/presence";
 
 service PresenceService {
-  rpc UserConnected(UserRequest) returns (OnlineUsersResponse);
-  rpc UserDisconnected(UserRequest) returns (Empty);
+  // Replaces the whole list, so that a lost or repeated call leaves nothing behind.
+  rpc SetOnlineUsers(SetOnlineUsersRequest) returns (OnlineUsersResponse);
   rpc SetTyping(SetTypingRequest) returns (Empty);
-  rpc GetOnlineUsers(Empty) returns (OnlineUsersResponse);
   rpc GetTypingUsers(Empty) returns (TypingUsersResponse);
 }
 
-message UserRequest {
-  string username = 1;
+message SetOnlineUsersRequest {
+  repeated string usernames = 1;
 }
 
 message SetTypingRequest {

@@ -19,21 +19,18 @@ import (
 const _ = grpc.SupportPackageIsVersion9
 
 const (
-	PresenceService_UserConnected_FullMethodName    = "/presence.PresenceService/UserConnected"
-	PresenceService_UserDisconnected_FullMethodName = "/presence.PresenceService/UserDisconnected"
-	PresenceService_SetTyping_FullMethodName        = "/presence.PresenceService/SetTyping"
-	PresenceService_GetOnlineUsers_FullMethodName   = "/presence.PresenceService/GetOnlineUsers"
-	PresenceService_GetTypingUsers_FullMethodName   = "/presence.PresenceService/GetTypingUsers"
+	PresenceService_SetOnlineUsers_FullMethodName = "/presence.PresenceService/SetOnlineUsers"
+	PresenceService_SetTyping_FullMethodName      = "/presence.PresenceService/SetTyping"
+	PresenceService_GetTypingUsers_FullMethodName = "/presence.PresenceService/GetTypingUsers"
 )
 
 // PresenceServiceClient is the client API for PresenceService service.
 //
 // For semantics around ctx use and closing/ending streaming RPCs, please refer to https://pkg.go.dev/google.golang.org/grpc/?tab=doc#ClientConn.NewStream.
 type PresenceServiceClient interface {
-	UserConnected(ctx context.Context, in *UserRequest, opts ...grpc.CallOption) (*OnlineUsersResponse, error)
-	UserDisconnected(ctx context.Context, in *UserRequest, opts ...grpc.CallOption) (*Empty, error)
+	// Replaces the whole list, so that a lost or repeated call leaves nothing behind.
+	SetOnlineUsers(ctx context.Context, in *SetOnlineUsersRequest, opts ...grpc.CallOption) (*OnlineUsersResponse, error)
 	SetTyping(ctx context.Context, in *SetTypingRequest, opts ...grpc.CallOption) (*Empty, error)
-	GetOnlineUsers(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*OnlineUsersResponse, error)
 	GetTypingUsers(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*TypingUsersResponse, error)
 }
 
@@ -45,20 +42,10 @@ func NewPresenceServiceClient(cc grpc.ClientConnInterface) PresenceServiceClient
 	return &presenceServiceClient{cc}
 }
 
-func (c *presenceServiceClient) UserConnected(ctx context.Context, in *UserRequest, opts ...grpc.CallOption) (*OnlineUsersResponse, error) {
+func (c *presenceServiceClient) SetOnlineUsers(ctx context.Context, in *SetOnlineUsersRequest, opts ...grpc.CallOption) (*OnlineUsersResponse, error) {
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(OnlineUsersResponse)
-	err := c.cc.Invoke(ctx, PresenceService_UserConnected_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *presenceServiceClient) UserDisconnected(ctx context.Context, in *UserRequest, opts ...grpc.CallOption) (*Empty, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(Empty)
-	err := c.cc.Invoke(ctx, PresenceService_UserDisconnected_FullMethodName, in, out, cOpts...)
+	err := c.cc.Invoke(ctx, PresenceService_SetOnlineUsers_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -69,16 +56,6 @@ func (c *presenceServiceClient) SetTyping(ctx context.Context, in *SetTypingRequ
 	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
 	out := new(Empty)
 	err := c.cc.Invoke(ctx, PresenceService_SetTyping_FullMethodName, in, out, cOpts...)
-	if err != nil {
-		return nil, err
-	}
-	return out, nil
-}
-
-func (c *presenceServiceClient) GetOnlineUsers(ctx context.Context, in *Empty, opts ...grpc.CallOption) (*OnlineUsersResponse, error) {
-	cOpts := append([]grpc.CallOption{grpc.StaticMethod()}, opts...)
-	out := new(OnlineUsersResponse)
-	err := c.cc.Invoke(ctx, PresenceService_GetOnlineUsers_FullMethodName, in, out, cOpts...)
 	if err != nil {
 		return nil, err
 	}
@@ -99,10 +76,9 @@ func (c *presenceServiceClient) GetTypingUsers(ctx context.Context, in *Empty, o
 // All implementations must embed UnimplementedPresenceServiceServer
 // for forward compatibility.
 type PresenceServiceServer interface {
-	UserConnected(context.Context, *UserRequest) (*OnlineUsersResponse, error)
-	UserDisconnected(context.Context, *UserRequest) (*Empty, error)
+	// Replaces the whole list, so that a lost or repeated call leaves nothing behind.
+	SetOnlineUsers(context.Context, *SetOnlineUsersRequest) (*OnlineUsersResponse, error)
 	SetTyping(context.Context, *SetTypingRequest) (*Empty, error)
-	GetOnlineUsers(context.Context, *Empty) (*OnlineUsersResponse, error)
 	GetTypingUsers(context.Context, *Empty) (*TypingUsersResponse, error)
 	mustEmbedUnimplementedPresenceServiceServer()
 }
@@ -114,17 +90,11 @@ type PresenceServiceServer interface {
 // pointer dereference when methods are called.
 type UnimplementedPresenceServiceServer struct{}
 
-func (UnimplementedPresenceServiceServer) UserConnected(context.Context, *UserRequest) (*OnlineUsersResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method UserConnected not implemented")
-}
-func (UnimplementedPresenceServiceServer) UserDisconnected(context.Context, *UserRequest) (*Empty, error) {
-	return nil, status.Error(codes.Unimplemented, "method UserDisconnected not implemented")
+func (UnimplementedPresenceServiceServer) SetOnlineUsers(context.Context, *SetOnlineUsersRequest) (*OnlineUsersResponse, error) {
+	return nil, status.Error(codes.Unimplemented, "method SetOnlineUsers not implemented")
 }
 func (UnimplementedPresenceServiceServer) SetTyping(context.Context, *SetTypingRequest) (*Empty, error) {
 	return nil, status.Error(codes.Unimplemented, "method SetTyping not implemented")
-}
-func (UnimplementedPresenceServiceServer) GetOnlineUsers(context.Context, *Empty) (*OnlineUsersResponse, error) {
-	return nil, status.Error(codes.Unimplemented, "method GetOnlineUsers not implemented")
 }
 func (UnimplementedPresenceServiceServer) GetTypingUsers(context.Context, *Empty) (*TypingUsersResponse, error) {
 	return nil, status.Error(codes.Unimplemented, "method GetTypingUsers not implemented")
@@ -150,38 +120,20 @@ func RegisterPresenceServiceServer(s grpc.ServiceRegistrar, srv PresenceServiceS
 	s.RegisterService(&PresenceService_ServiceDesc, srv)
 }
 
-func _PresenceService_UserConnected_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(UserRequest)
+func _PresenceService_SetOnlineUsers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(SetOnlineUsersRequest)
 	if err := dec(in); err != nil {
 		return nil, err
 	}
 	if interceptor == nil {
-		return srv.(PresenceServiceServer).UserConnected(ctx, in)
+		return srv.(PresenceServiceServer).SetOnlineUsers(ctx, in)
 	}
 	info := &grpc.UnaryServerInfo{
 		Server:     srv,
-		FullMethod: PresenceService_UserConnected_FullMethodName,
+		FullMethod: PresenceService_SetOnlineUsers_FullMethodName,
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PresenceServiceServer).UserConnected(ctx, req.(*UserRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _PresenceService_UserDisconnected_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(UserRequest)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PresenceServiceServer).UserDisconnected(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PresenceService_UserDisconnected_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PresenceServiceServer).UserDisconnected(ctx, req.(*UserRequest))
+		return srv.(PresenceServiceServer).SetOnlineUsers(ctx, req.(*SetOnlineUsersRequest))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -200,24 +152,6 @@ func _PresenceService_SetTyping_Handler(srv interface{}, ctx context.Context, de
 	}
 	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
 		return srv.(PresenceServiceServer).SetTyping(ctx, req.(*SetTypingRequest))
-	}
-	return interceptor(ctx, in, info, handler)
-}
-
-func _PresenceService_GetOnlineUsers_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
-	in := new(Empty)
-	if err := dec(in); err != nil {
-		return nil, err
-	}
-	if interceptor == nil {
-		return srv.(PresenceServiceServer).GetOnlineUsers(ctx, in)
-	}
-	info := &grpc.UnaryServerInfo{
-		Server:     srv,
-		FullMethod: PresenceService_GetOnlineUsers_FullMethodName,
-	}
-	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
-		return srv.(PresenceServiceServer).GetOnlineUsers(ctx, req.(*Empty))
 	}
 	return interceptor(ctx, in, info, handler)
 }
@@ -248,20 +182,12 @@ var PresenceService_ServiceDesc = grpc.ServiceDesc{
 	HandlerType: (*PresenceServiceServer)(nil),
 	Methods: []grpc.MethodDesc{
 		{
-			MethodName: "UserConnected",
-			Handler:    _PresenceService_UserConnected_Handler,
-		},
-		{
-			MethodName: "UserDisconnected",
-			Handler:    _PresenceService_UserDisconnected_Handler,
+			MethodName: "SetOnlineUsers",
+			Handler:    _PresenceService_SetOnlineUsers_Handler,
 		},
 		{
 			MethodName: "SetTyping",
 			Handler:    _PresenceService_SetTyping_Handler,
-		},
-		{
-			MethodName: "GetOnlineUsers",
-			Handler:    _PresenceService_GetOnlineUsers_Handler,
 		},
 		{
 			MethodName: "GetTypingUsers",

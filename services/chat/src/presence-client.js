@@ -20,10 +20,8 @@ export function createPresenceClient(host) {
     });
 
   return {
-    userConnected: (username) => call('userConnected', { username }),
-    userDisconnected: (username) => call('userDisconnected', { username }),
+    setOnlineUsers: (usernames) => call('setOnlineUsers', { usernames }),
     setTyping: (username, isTyping) => call('setTyping', { username, isTyping }),
-    getOnlineUsers: () => call('getOnlineUsers'),
     getTypingUsers: () => call('getTypingUsers'),
   };
 }

@@ -41,12 +41,15 @@ helpers do
   def credentials
     body = JSON.parse(request.body.read)
     pair = body.values_at("username", "password") if body.is_a?(Hash)
-    return pair if pair&.all? { |value| value.is_a?(String) && !value.empty? }
+    return pair if pair&.all? { |value| storable?(value) }
 
     reject 400, "Username and password are required"
   rescue JSON::ParserError
     reject 400, "Invalid JSON"
   end
+
+  # bcrypt refuses NUL, and MongoDB invalid UTF-8.
+  def storable?(value) = value.is_a?(String) && !value.empty? && value.valid_encoding? && !value.include?("\0")
 
   def session_key(token) = "session:#{token}"
 end

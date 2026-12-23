@@ -21,27 +21,27 @@ const (
 	_ = protoimpl.EnforceVersion(protoimpl.MaxVersion - 20)
 )
 
-type UserRequest struct {
+type SetOnlineUsersRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
-	Username      string                 `protobuf:"bytes,1,opt,name=username,proto3" json:"username,omitempty"`
+	Usernames     []string               `protobuf:"bytes,1,rep,name=usernames,proto3" json:"usernames,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
-func (x *UserRequest) Reset() {
-	*x = UserRequest{}
+func (x *SetOnlineUsersRequest) Reset() {
+	*x = SetOnlineUsersRequest{}
 	mi := &file_presence_proto_msgTypes[0]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
 
-func (x *UserRequest) String() string {
+func (x *SetOnlineUsersRequest) String() string {
 	return protoimpl.X.MessageStringOf(x)
 }
 
-func (*UserRequest) ProtoMessage() {}
+func (*SetOnlineUsersRequest) ProtoMessage() {}
 
-func (x *UserRequest) ProtoReflect() protoreflect.Message {
+func (x *SetOnlineUsersRequest) ProtoReflect() protoreflect.Message {
 	mi := &file_presence_proto_msgTypes[0]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
@@ -53,16 +53,16 @@ func (x *UserRequest) ProtoReflect() protoreflect.Message {
 	return mi.MessageOf(x)
 }
 
-// Deprecated: Use UserRequest.ProtoReflect.Descriptor instead.
-func (*UserRequest) Descriptor() ([]byte, []int) {
+// Deprecated: Use SetOnlineUsersRequest.ProtoReflect.Descriptor instead.
+func (*SetOnlineUsersRequest) Descriptor() ([]byte, []int) {
 	return file_presence_proto_rawDescGZIP(), []int{0}
 }
 
-func (x *UserRequest) GetUsername() string {
+func (x *SetOnlineUsersRequest) GetUsernames() []string {
 	if x != nil {
-		return x.Username
+		return x.Usernames
 	}
-	return ""
+	return nil
 }
 
 type SetTypingRequest struct {
@@ -245,9 +245,9 @@ var File_presence_proto protoreflect.FileDescriptor
 
 const file_presence_proto_rawDesc = "" +
 	"\n" +
-	"\x0epresence.proto\x12\bpresence\")\n" +
-	"\vUserRequest\x12\x1a\n" +
-	"\busername\x18\x01 \x01(\tR\busername\"K\n" +
+	"\x0epresence.proto\x12\bpresence\"5\n" +
+	"\x15SetOnlineUsersRequest\x12\x1c\n" +
+	"\tusernames\x18\x01 \x03(\tR\tusernames\"K\n" +
 	"\x10SetTypingRequest\x12\x1a\n" +
 	"\busername\x18\x01 \x01(\tR\busername\x12\x1b\n" +
 	"\tis_typing\x18\x02 \x01(\bR\bisTyping\"3\n" +
@@ -255,12 +255,10 @@ const file_presence_proto_rawDesc = "" +
 	"\tusernames\x18\x01 \x03(\tR\tusernames\"3\n" +
 	"\x13TypingUsersResponse\x12\x1c\n" +
 	"\tusernames\x18\x01 \x03(\tR\tusernames\"\a\n" +
-	"\x05Empty2\xd2\x02\n" +
-	"\x0fPresenceService\x12E\n" +
-	"\rUserConnected\x12\x15.presence.UserRequest\x1a\x1d.presence.OnlineUsersResponse\x12:\n" +
-	"\x10UserDisconnected\x12\x15.presence.UserRequest\x1a\x0f.presence.Empty\x128\n" +
+	"\x05Empty2\xdf\x01\n" +
+	"\x0fPresenceService\x12P\n" +
+	"\x0eSetOnlineUsers\x12\x1f.presence.SetOnlineUsersRequest\x1a\x1d.presence.OnlineUsersResponse\x128\n" +
 	"\tSetTyping\x12\x1a.presence.SetTypingRequest\x1a\x0f.presence.Empty\x12@\n" +
-	"\x0eGetOnlineUsers\x12\x0f.presence.Empty\x1a\x1d.presence.OnlineUsersResponse\x12@\n" +
 	"\x0eGetTypingUsers\x12\x0f.presence.Empty\x1a\x1d.presence.TypingUsersResponseB0Z.github.com/adrienschuler/godzilla/gen/presenceb\x06proto3"
 
 var (
@@ -277,25 +275,21 @@ func file_presence_proto_rawDescGZIP() []byte {
 
 var file_presence_proto_msgTypes = make([]protoimpl.MessageInfo, 5)
 var file_presence_proto_goTypes = []any{
-	(*UserRequest)(nil),         // 0: presence.UserRequest
-	(*SetTypingRequest)(nil),    // 1: presence.SetTypingRequest
-	(*OnlineUsersResponse)(nil), // 2: presence.OnlineUsersResponse
-	(*TypingUsersResponse)(nil), // 3: presence.TypingUsersResponse
-	(*Empty)(nil),               // 4: presence.Empty
+	(*SetOnlineUsersRequest)(nil), // 0: presence.SetOnlineUsersRequest
+	(*SetTypingRequest)(nil),      // 1: presence.SetTypingRequest
+	(*OnlineUsersResponse)(nil),   // 2: presence.OnlineUsersResponse
+	(*TypingUsersResponse)(nil),   // 3: presence.TypingUsersResponse
+	(*Empty)(nil),                 // 4: presence.Empty
 }
 var file_presence_proto_depIdxs = []int32{
-	0, // 0: presence.PresenceService.UserConnected:input_type -> presence.UserRequest
-	0, // 1: presence.PresenceService.UserDisconnected:input_type -> presence.UserRequest
-	1, // 2: presence.PresenceService.SetTyping:input_type -> presence.SetTypingRequest
-	4, // 3: presence.PresenceService.GetOnlineUsers:input_type -> presence.Empty
-	4, // 4: presence.PresenceService.GetTypingUsers:input_type -> presence.Empty
-	2, // 5: presence.PresenceService.UserConnected:output_type -> presence.OnlineUsersResponse
-	4, // 6: presence.PresenceService.UserDisconnected:output_type -> presence.Empty
-	4, // 7: presence.PresenceService.SetTyping:output_type -> presence.Empty
-	2, // 8: presence.PresenceService.GetOnlineUsers:output_type -> presence.OnlineUsersResponse
-	3, // 9: presence.PresenceService.GetTypingUsers:output_type -> presence.TypingUsersResponse
-	5, // [5:10] is the sub-list for method output_type
-	0, // [0:5] is the sub-list for method input_type
+	0, // 0: presence.PresenceService.SetOnlineUsers:input_type -> presence.SetOnlineUsersRequest
+	1, // 1: presence.PresenceService.SetTyping:input_type -> presence.SetTypingRequest
+	4, // 2: presence.PresenceService.GetTypingUsers:input_type -> presence.Empty
+	2, // 3: presence.PresenceService.SetOnlineUsers:output_type -> presence.OnlineUsersResponse
+	4, // 4: presence.PresenceService.SetTyping:output_type -> presence.Empty
+	3, // 5: presence.PresenceService.GetTypingUsers:output_type -> presence.TypingUsersResponse
+	3, // [3:6] is the sub-list for method output_type
+	0, // [0:3] is the sub-list for method input_type
 	0, // [0:0] is the sub-list for extension type_name
 	0, // [0:0] is the sub-list for extension extendee
 	0, // [0:0] is the sub-list for field type_name

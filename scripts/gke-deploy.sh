@@ -14,7 +14,7 @@ main() {
     kustomize build k8s/gke \
         | sed -E "s|image: godzilla/([a-z]+):dev|image: $repo/\1:$tag|" \
         | kubectl --context "$context" apply -f -
-    kubectl --context "$context" -n godzilla wait --for=condition=Available deployment --all --timeout=300s
+    kubectl --context "$context" -n godzilla rollout status deployment --timeout=300s
 }
 
 main "$@"

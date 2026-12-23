@@ -1,4 +1,5 @@
 kubectl := "kubectl --context minikube --namespace godzilla"
+all := "accounts chat gateway history presence"
 
 default:
     @just --list --list-submodules
@@ -29,7 +30,7 @@ test:
 test-e2e:
     uv run --project tests pytest tests
 
-[doc('Render both overlays and validate them offline')]
+[doc('Render both overlays and validate them without a cluster')]
 k8s-check:
     @scripts/k8s-check.sh
 
@@ -39,23 +40,26 @@ proto:
         --go_out=services/presence --go_opt=module=github.com/adrienschuler/godzilla \
         --go-grpc_out=services/presence --go-grpc_opt=module=github.com/adrienschuler/godzilla
 
-[doc('Build the images inside minikube: all of them, or e.g. just build chat')]
-build *services:
-    eval "$(minikube docker-env)" && docker buildx bake {{ services }}
+[doc('Build the images and load them into minikube: all of them, or e.g. just build chat')]
+build *services=all:
+    docker buildx bake --load {{ services }}
+    minikube image load {{ prepend("godzilla/", append(":dev", services)) }}
 
-[doc('Build, then deploy to minikube: everything, or restart only e.g. just deploy chat')]
-deploy *services: (build services)
+[doc('Build, then deploy to minikube: every service, or e.g. just deploy chat')]
+deploy *services=all: (build services)
     {{ kubectl }} apply -k k8s/base
-    {{ kubectl }} rollout restart {{ if services == "" { "deployment" } else { prepend("deployment/", services) } }}
-    {{ kubectl }} wait --for=condition=Available deployment --all --timeout=120s
+    {{ kubectl }} rollout restart {{ prepend("deployment/", services) }}
+    {{ kubectl }} rollout status deployment --timeout=120s
 
 [doc('Replace the data in minikube with sample users and a discussion')]
 seed:
     #!/usr/bin/env bash
     set -euo pipefail
-    {{ kubectl }} port-forward svc/mongodb 27017 >/dev/null &
+    # On a free port: a fixed one could be a local MongoDB's, whose data the seed would wipe.
+    exec 3< <(exec {{ kubectl }} port-forward svc/mongodb :27017)
     trap 'kill $!' EXIT
-    uv run --script scripts/seed.py
+    read -r _ _ address _ <&3
+    MONGO_URI="mongodb://$address/godzilla" uv run --script scripts/seed.py
 
 [doc('Forward localhost:8080 to the gateway')]
 port-forward:

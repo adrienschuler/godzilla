@@ -142,6 +142,18 @@ class AppTest < Minitest::Test
     assert_match(/; secure/i, last_response.headers["set-cookie"])
   end
 
+  def test_rejects_text_bcrypt_and_mongo_cannot_store
+    [
+      '{"username":"alice","password":"secret\\u0000123"}',
+      "{\"username\":\"alice\xFF\",\"password\":\"secret123\"}"
+    ].each do |body|
+      %w[/user/register /user/login].each do |path|
+        post path, body, "CONTENT_TYPE" => "application/json"
+        assert_equal 400, last_response.status, body.inspect
+      end
+    end
+  end
+
   def test_login_missing_fields
     post_json "/user/login", { username: "", password: "" }
     assert_equal 400, last_response.status

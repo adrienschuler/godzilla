@@ -1,0 +1,3 @@
+ignored:
+  - DL3018  # Alpine drops old package versions, so a pin breaks the build.
+  - DL3022  # proto is a build context, declared in docker-bake.hcl.

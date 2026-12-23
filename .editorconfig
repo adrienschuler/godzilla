@@ -1,0 +1,22 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+indent_style = space
+indent_size = 2
+
+[{*.py,*.lua,nginx.conf,justfile,*.just}]
+indent_size = 4
+
+[*.go]
+indent_style = tab
+
+[*.sh]
+indent_size = 4
+switch_case_indent = true
+simplify = true
+binary_next_line = true
+max_line_length = 100

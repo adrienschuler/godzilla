@@ -47,13 +47,13 @@ spec:
           type: RuntimeDefault
       containers:
         - name: external-dns
-          image: registry.k8s.io/external-dns/external-dns:v0.14.2@sha256:3fcad62c4a9a8a72cb2db5ce7adeb121be66cac5f7f5ddad43684c2b20c72aa5
+          image: registry.k8s.io/external-dns/external-dns:v0.24.0@sha256:a80a146d2540fa138565e404f0625157271071a06093021f27ae19d8316d10f9
           args:
             - --source=ingress
             - --namespace=godzilla
             - --domain-filter=adri.ovh
             - --provider=ovh
-            - --policy=upsert-only
+            - --policy=sync
             - --txt-owner-id=godzilla-k8s
           envFrom:
             - secretRef:

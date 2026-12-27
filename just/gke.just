@@ -10,6 +10,6 @@ setup:
 deploy:
     @scripts/gke-deploy.sh
 
-[doc('Destroy the cluster, data included')]
+[doc('Delete the DNS records, then destroy the cluster, data included')]
 teardown:
-    tofu -chdir=terraform destroy
+    @scripts/gke-teardown.sh

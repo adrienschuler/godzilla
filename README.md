@@ -126,7 +126,7 @@ cd services/chat && npm run chat-cli -- ../../session.json 699b1f0e8c4a2d0012ab3
 
 ## GKE
 
-Needs `gcloud` logged in, and `terraform/terraform.tfvars` filled from its example.
+Needs `gcloud` logged in, `terraform/terraform.tfvars` filled from its example, and your domain in place of `example.com` in `k8s/gke/`.
 
 ```bash
 just gke setup     # cluster and registry

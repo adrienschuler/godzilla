@@ -51,7 +51,7 @@ spec:
           args:
             - --source=ingress
             - --namespace=godzilla
-            - --domain-filter=adri.ovh
+            - --domain-filter=example.com
             - --provider=ovh
             - --policy=sync
             - --txt-owner-id=godzilla-k8s
